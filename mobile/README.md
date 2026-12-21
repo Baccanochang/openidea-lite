@@ -25,6 +25,8 @@ Pairing suggests an editable name based on the phone's persistent public endpoin
 
 ## OpenIDEA Lite for Windows
 
+See the [Lite 0.2 development baseline](LITE.md) for the compatibility matrix, release version and acceptance checks.
+
 Lite runs this client in a Windows WebView2 window. It keeps its connections separate from the full desktop IDE. Use **Pair Mobile Device…** on the host desktop, copy the pairing code and paste it into **Add Connection** in Lite. Camera scanning and phone-backed SSH key storage are unavailable on Windows.
 
 With the [Windows development prerequisites](../docs/en/contribute/setup.mdx) installed, run `pnpm install` from the repository root. Then use one of these commands from the same directory.

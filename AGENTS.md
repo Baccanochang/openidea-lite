@@ -7,6 +7,9 @@ and metrics; `DESIGN.md` and `PRODUCT.md` describe the design system and who the
 
 ## Layout
 
+- Windows Lite work on `openidea-lite` — read [mobile/LITE.md](mobile/LITE.md) first.
+  Run `pnpm test:lite` while iterating and `pnpm verify:lite` before packaging.
+  Verify remote behaviour against a paired OpenIDEA desktop. Preserve the host session on client exit.
 - `crates/ide-*` — backend crates; one domain each. Depend on `ide-core` for shared
   types; never reach into another crate's internals.
 - `src-tauri/` — glue only: `state.rs` (AppState / Project), `commands/<domain>.rs`

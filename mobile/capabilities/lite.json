@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "lite",
+  "description": "Let the main window finish a confirmed Windows close request",
+  "platforms": ["windows"],
+  "windows": ["main"],
+  "permissions": ["core:window:allow-destroy"]
+}

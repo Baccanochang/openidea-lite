@@ -14,6 +14,9 @@ import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
 import { confirmLeave, installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
 
+// The dialog's icon normally subscribes to native events outside the window mock.
+vi.mock("@/platform/appIcon", () => ({ useAppIcon: () => "test-icon.svg" }));
+
 const native = vi.hoisted(() => ({
   close: undefined as ((event: { preventDefault: () => void }) => Promise<void>) | undefined,
   order: [] as string[],
