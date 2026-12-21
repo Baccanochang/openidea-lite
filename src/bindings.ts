@@ -374,6 +374,10 @@ export const commands = {
 	 *  updated list. `SKILL.md` files are never touched; the default `auto` removes the entry.
 	 */
 	agentSkillsSetMode: (name: string, scope: McpScope, mode: AgentSkillMode) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_set_mode", { name, scope, mode })),
+	/**  Stages client-uploaded attachment bytes into a read-only folder on the project host. */
+	agentStageAttachment: (task: string | null, name: string, dataBase64: string) => typedError<AgentStagedAttachment, IdeError>(__TAURI_INVOKE("agent_stage_attachment", { task, name, dataBase64 })),
+	/**  Reads and runs Claude Code's status line on the project host. */
+	agentStatusline: (taskId: string, requestId: RequestId) => typedError<AgentStatusline, IdeError>(__TAURI_INVOKE("agent_statusline", { taskId, requestId })),
 	/**  Stops one of the task's background tasks. */
 	agentStopBackground: (task: string, background: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_stop_background", { task, background })),
 	/**
@@ -478,6 +482,11 @@ export const commands = {
 	 */
 	androidPreviewDownloadJdk: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_download_jdk", { request, onEvent })),
 	/**
+	 *  Parses Compose `ImageVector.Builder` Kotlin files and Android `<vector>` drawable XML files
+	 *  into standalone SVG previews in pure Rust (zero Gradle or JVM required).
+	 */
+	androidPreviewImageVectors: (filePath: string) => typedError<ParsedImageVector[], IdeError>(__TAURI_INVOKE("android_preview_image_vectors", { filePath })),
+	/**
 	 *  Downloads and verifies the pinned layoutlib preview engine (~188 MiB) into `<local_data>/android-preview/engine/<version>/`.
 	 * 
 	 *  Requires a trusted project (or Settings outside a restricted project); stops all running preview
@@ -541,7 +550,7 @@ export const commands = {
 	 *  Snapshot of process memory and subsystem sizes, summed over all projects.
 	 *  Async: the process walk runs on the blocking pool, not the main thread.
 	 */
-	appMetrics: () => typedError<AppMetrics, IdeError>(__TAURI_INVOKE("app_metrics")),
+	appMetrics: () => typedError<AppMetrics_Serialize, IdeError>(__TAURI_INVOKE("app_metrics")),
 	/**  Quits: closes every window in parallel, each of which runs its own unsaved-changes check. */
 	appQuit: () => __TAURI_INVOKE<void>("app_quit"),
 	/**
@@ -1137,6 +1146,10 @@ export const commands = {
 	 *  window opens projects with it), so no trust check.
 	 */
 	fileDialogNeedsGtk: () => __TAURI_INVOKE<boolean>("file_dialog_needs_gtk"),
+	/**  Trusts file `path` (with `folder`, its whole folder) or takes that trust back. */
+	fileTrustSet: (path: string, trusted: boolean, folder: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("file_trust_set", { path, trusted, folder })),
+	/**  Whether file `path`, open without a project, may use language servers and external formatters. */
+	fileTrustStatus: (path: string) => __TAURI_INVOKE<boolean>("file_trust_status", { path }),
 	/**  Folders holding indexed files, for `@` references. */
 	findDirs: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_dirs", { query, limit })),
 	findFiles: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_files", { query, limit })),
@@ -1326,24 +1339,29 @@ export const commands = {
 	 *  Snapshot of host-wide resource counters (CPU, memory, network, disk) and, when
 	 *  `include_processes` is true, the process breakdown of OpenIDEA and top host processes.
 	 */
-	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
+	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics_Serialize, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
 	/**
 	 *  Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 	 *  the variables of `env` substituted, as a cURL command.
 	 */
-	httpCurl: (path: string | null, text: string, index: number, env: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("http_curl", { path, text, index, env })),
+	httpCurl: (path: string | null, text: string, index: number, env: string | null, envDir: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("http_curl", { path, text, index, env, envDir })),
 	/**
 	 *  The environment file for the request file `path` (`is_private`: the private one): the nearest
-	 *  existing one, else a new one next to it.
+	 *  existing one, else a new one next to it (or in `env_dir` when selected).
 	 */
-	httpEnvironmentFile: (path: IpcPath, isPrivate: boolean) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("http_environment_file", { path, isPrivate })),
+	httpEnvironmentFile: (path: IpcPath, isPrivate: boolean, envDir: string | null) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("http_environment_file", { path, isPrivate, envDir })),
+	/**
+	 *  Environment sources discovered for `path` (from its folder up to the containing scratch mount
+	 *  or project root), ordered nearest first.
+	 */
+	httpEnvironmentSources: (path: string | null) => typedError<HttpEnvironmentSource[], IdeError>(__TAURI_INVOKE("http_environment_sources", { path })),
 	/**  Environment names from the `http-client(.private).env.json` files that apply to `path`. */
-	httpEnvironments: (path: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("http_environments", { path })),
+	httpEnvironments: (path: string | null, envDir: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("http_environments", { path, envDir })),
 	/**
 	 *  Sends request `index` of `text` (the editor buffer of `path`) and records
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
-	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[]) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides })),
+	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[], envDir: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides, envDir })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
@@ -1361,7 +1379,7 @@ export const commands = {
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
 	 *  run in that environment reads.
 	 */
-	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env })),
+	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null, envDir: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env, envDir })),
 	indexFileExtensions: () => typedError<ExtensionCount[], IdeError>(__TAURI_INVOKE("index_file_extensions")),
 	indexSetPaused: (id: TaskId, paused: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("index_set_paused", { id, paused })),
 	indexStatus: () => typedError<IndexStatus_Serialize, IdeError>(__TAURI_INVOKE("index_status")),
@@ -2275,6 +2293,8 @@ export const commands = {
 	 *  which new windows open in before their page loads.
 	 */
 	pluginSetThemeFrame: (color: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_theme_frame", { color })),
+	/**  The light/dark appearance of the active theme that plugin code reads with `ui.appearance()`. */
+	pluginSetUiAppearance: (appearance: Appearance) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_appearance", { appearance })),
 	/**  The UI language (BCP 47) that plugin code reads with `ui.locale()`. */
 	pluginSetUiLocale: (tag: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_locale", { tag })),
 	/**  Writes a package the UI generated (an imported theme); returns the folder for the install page. */
@@ -4329,6 +4349,10 @@ export type AgentCapabilities_Deserialize = {
 	contextUsage?: boolean,
 	/**  The live session can report account usage without sending a prompt. */
 	usageLimits?: boolean,
+	/**  Audio in messages (`promptCapabilities.audio`). */
+	audio?: boolean,
+	/**  Native document attachments (e.g. PDF document blocks or document blobs). */
+	documents?: boolean,
 };
 
 /**
@@ -4350,6 +4374,10 @@ export type AgentCapabilities_Serialize = {
 	contextUsage: boolean,
 	/**  The live session can report account usage without sending a prompt. */
 	usageLimits?: boolean,
+	/**  Audio in messages (`promptCapabilities.audio`). */
+	audio?: boolean,
+	/**  Native document attachments (e.g. PDF document blocks or document blobs). */
+	documents?: boolean,
 };
 
 /**
@@ -5816,6 +5844,8 @@ export type AgentSettings_Deserialize = {
 	showUsageLimits?: boolean,
 	/**  What the session has cost so far, as the agent reports it. */
 	showCost?: boolean,
+	/**  Run the statusLine command from Claude Code settings and show its output. */
+	showClaudeStatusLine?: boolean,
 	/**  Streaming text is revealed at a steady pace rather than chunk by chunk. */
 	smoothText?: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
@@ -5928,6 +5958,8 @@ export type AgentSettings_Serialize = {
 	showUsageLimits: boolean,
 	/**  What the session has cost so far, as the agent reports it. */
 	showCost: boolean,
+	/**  Run the statusLine command from Claude Code settings and show its output. */
+	showClaudeStatusLine: boolean,
 	/**  Streaming text is revealed at a steady pace rather than chunk by chunk. */
 	smoothText: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
@@ -6188,6 +6220,14 @@ export type AgentSource = { kind: "builtin" } |
 /**  A newer version the registry offers. */
 update: string | null };
 
+/**  A file staged as a read-only copy in the task's host attachment directory. */
+export type AgentStagedAttachment = {
+	path: IpcPath,
+	name: string,
+	size: number,
+	mimeType: string | null,
+};
+
 export type AgentStatus = 
 /**  Creating the worktree / starting the agent. */
 "starting" | "running" | 
@@ -6197,6 +6237,11 @@ export type AgentStatus =
 "ready" | "failed" | 
 /**  The account's usage limit was reached; the conversation can go on once it resets. */
 "limited" | "archived";
+
+export type AgentStatusline = {
+	text: string | null,
+	refreshIntervalSeconds: number | null,
+};
 
 /**  What a subagent is doing, as its parent reports it. */
 export type AgentSubagentStatus = "running" | 
@@ -6871,7 +6916,9 @@ export type AppInfo = {
 	windowButtons: WindowButtonLayout,
 };
 
-export type AppMetrics = {
+export type AppMetrics = AppMetrics_Serialize | AppMetrics_Deserialize;
+
+export type AppMetrics_Deserialize = {
 	/**  Resident memory of the backend process (the WebView runs in its own processes). */
 	rssBytes: number | null,
 	/**
@@ -6897,8 +6944,40 @@ export type AppMetrics = {
 	 *  each language server (with its child processes), debug adapters, Run
 	 *  processes and terminals.
 	 */
-	memory: ProcessMemory[],
+	memory: ProcessMemory_Deserialize[],
 };
+
+export type AppMetrics_Serialize = {
+	/**  Resident memory of the backend process (the WebView runs in its own processes). */
+	rssBytes: number | null,
+	/**
+	 *  Bytes allocated through malloc in the backend process (macOS only; there
+	 *  is no garbage-collected heap).
+	 */
+	heapBytes: number | null,
+	/**  Physical memory of the machine. */
+	totalMemoryBytes: number | null,
+	uptimeMs: number | null,
+	startup: StartupMetrics,
+	/**  Open projects (windows with a project). */
+	projects: number,
+	openDocuments: number,
+	indexFiles: number,
+	indexSymbols: number,
+	indexing: boolean,
+	/**  Language server processes that are starting or running. */
+	languageServers: number,
+	syntax: SyntaxCacheStats,
+	/**
+	 *  Footprint per process group: the backend and its WebView processes,
+	 *  each language server (with its child processes), debug adapters, Run
+	 *  processes and terminals.
+	 */
+	memory: ProcessMemory_Serialize[],
+};
+
+/**  Whether the IDE window is light or dark, as `ui.appearance()` reports it. */
+export type Appearance = "light" | "dark";
 
 export type AppearanceSettings = AppearanceSettings_Serialize | AppearanceSettings_Deserialize;
 
@@ -13281,7 +13360,10 @@ export type HistoryTip = {
 };
 
 /**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
-export type HostMetrics = {
+export type HostMetrics = HostMetrics_Serialize | HostMetrics_Deserialize;
+
+/**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
+export type HostMetrics_Deserialize = {
 	/**  Overall CPU utilization across all logical cores (`0..=100`); `null` on the first sample. */
 	cpuPercent: number | null,
 	/**  Logical CPU cores available to this host or container. */
@@ -13307,7 +13389,39 @@ export type HostMetrics = {
 	/**  Uptime of the backend process in milliseconds. */
 	uptimeMs: number | null,
 	/**  OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`). */
-	processes: ProcessMemory[],
+	processes: ProcessMemory_Deserialize[],
+	/**  Highest-usage processes on the host outside OpenIDEA's own process tree (`includeProcesses = true`). */
+	externalProcesses: HostProcess[],
+};
+
+/**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
+export type HostMetrics_Serialize = {
+	/**  Overall CPU utilization across all logical cores (`0..=100`); `null` on the first sample. */
+	cpuPercent: number | null,
+	/**  Logical CPU cores available to this host or container. */
+	cpuCores: number,
+	/**  Unix 1m, 5m, 15m load averages; `null` on Windows. */
+	loadAverage: [(number | null), (number | null), (number | null)] | null,
+	/**  Host or container memory in use, in bytes. */
+	memoryUsedBytes: number | null,
+	/**  Total physical (or container limit) memory, in bytes. */
+	memoryTotalBytes: number | null,
+	/**  Bytes/s received across non-loopback network interfaces; `null` on the first sample or unsupported OS. */
+	netRxBytesPerSec: number | null,
+	/**  Bytes/s sent across non-loopback network interfaces; `null` on the first sample or unsupported OS. */
+	netTxBytesPerSec: number | null,
+	/**  Bytes/s read from block storage; `null` on the first sample or unsupported OS. */
+	diskReadBytesPerSec: number | null,
+	/**  Bytes/s written to block storage; `null` on the first sample or unsupported OS. */
+	diskWriteBytesPerSec: number | null,
+	/**  Free bytes available to the user on the project volume (or `$HOME` fallback). */
+	diskAvailableBytes: number | null,
+	/**  Total capacity in bytes of the project volume (or `$HOME` fallback). */
+	diskTotalBytes: number | null,
+	/**  Uptime of the backend process in milliseconds. */
+	uptimeMs: number | null,
+	/**  OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`). */
+	processes: ProcessMemory_Serialize[],
 	/**  Highest-usage processes on the host outside OpenIDEA's own process tree (`includeProcesses = true`). */
 	externalProcesses: HostProcess[],
 };
@@ -13376,6 +13490,21 @@ export type HoverAction = {
 export type HttpEnvironmentChangedEvent = {
 	path: string,
 	environment: string | null,
+};
+
+/**
+ *  One directory along a request file's ancestor chain that holds `http-client.env.json`
+ *  and/or `http-client.private.env.json`.
+ */
+export type HttpEnvironmentSource = {
+	/**  Directory containing this source's environment file(s). */
+	dir: IpcPath,
+	/**  Path relative to the containing mount or project root (e.g. `requests/orders/http-client.env.json`). */
+	label: string,
+	/**  Environment names (excluding `$shared`) from this directory alone, sorted. */
+	environments: string[],
+	/**  Parse or read error for this directory's environment file(s), if any. */
+	error: string | null,
 };
 
 /**  One request with its outcome. */
@@ -13546,6 +13675,8 @@ export type IdeEvent_Deserialize =
 oomMessage?: string | null; 
 /**  Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit. */
 oomConfigPath?: string | null }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | ({ type: "projectTrustChanged"; root: IpcPath; trusted: boolean }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  Trust decisions changed: the files open without a project may have gained or lost it. */
+({ type: "fileTrustChanged" }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  What the project's Android SDK is, or what it lacks, may have changed (Settings › Android). */
 ({ type: "androidSdkChanged"; root: IpcPath }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**
@@ -13727,6 +13858,8 @@ export type IdeEvent_Serialize =
 oomMessage?: string | null; 
 /**  Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit. */
 oomConfigPath?: string | null }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | ({ type: "projectTrustChanged"; root: IpcPath; trusted: boolean }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  Trust decisions changed: the files open without a project may have gained or lost it. */
+({ type: "fileTrustChanged" }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  What the project's Android SDK is, or what it lacks, may have changed (Settings › Android). */
 ({ type: "androidSdkChanged"; root: IpcPath }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**
@@ -16173,6 +16306,17 @@ export type McpServerSettings_Deserialize = {
 	 *  own settings only, never a project's.
 	 */
 	disabledTools?: string[],
+	/**
+	 *  Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+	 *  Read from the IDE's own settings only, never a project's.
+	 */
+	toolProfile?: McpToolProfile,
+	/**
+	 *  Omit tool groups whose backing features are absent from the project (Database with no data
+	 *  sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+	 *  files, and Plugin views with no declared views). Read from the IDE's own settings only.
+	 */
+	contextualTools?: boolean,
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -16227,6 +16371,17 @@ export type McpServerSettings_Serialize = {
 	 *  own settings only, never a project's.
 	 */
 	disabledTools: string[],
+	/**
+	 *  Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+	 *  Read from the IDE's own settings only, never a project's.
+	 */
+	toolProfile: McpToolProfile,
+	/**
+	 *  Omit tool groups whose backing features are absent from the project (Database with no data
+	 *  sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+	 *  files, and Plugin views with no declared views). Read from the IDE's own settings only.
+	 */
+	contextualTools: boolean,
 };
 
 /**  What Settings › Agents › IDE MCP Server shows. */
@@ -16349,6 +16504,17 @@ export type McpServer_Serialize = {
 	registryUrl?: string | null,
 };
 
+/**  Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides. */
+export type McpToolProfile = 
+/**  Expose all built-in IDE tools (default). */
+"all" | 
+/**
+ *  Expose IDE-exclusive tools (code insight, diagnostics, refactoring, editors, run/debug,
+ *  database, dev containers, HTTP client, automations, plugins) and omit tools that duplicate
+ *  an agent's built-in file, text-search, shell, and Git CLI tools.
+ */
+"ideOnly";
+
 /**  One tool advertised by an MCP server during `tools/list`. */
 export type McpToolSummary = {
 	name: string,
@@ -16416,6 +16582,8 @@ export type MemoryBlock = {
 export type MemoryCategory = 
 /**  The backend and its WebView processes. */
 "app" | "languageServer" | 
+/**  Coding agents (Copilot, Claude Code, Codex, ACP agents…) and their tools/MCP children. */
+"agent" | 
 /**  Debug adapters, Run processes, terminal shells and other children. */
 "process";
 
@@ -17167,6 +17335,21 @@ export type P4WorkspaceInfo = {
 export type PackageFile = {
 	path: string,
 	text: string,
+};
+
+/**  One parsed `ImageVector.Builder(...)` icon discovered in a Kotlin source file. */
+export type ParsedImageVector = {
+	/**  Icon display name (`name = "..."` or enclosing `val`/`fun` identifier). */
+	name: string,
+	/**  1-based source line where the icon declaration or `ImageVector.Builder` starts. */
+	line: number,
+	defaultWidthDp: number | null,
+	defaultHeightDp: number | null,
+	viewportWidth: number | null,
+	viewportHeight: number | null,
+	pathCount: number,
+	/**  Standalone `<svg ...>...</svg>` markup ready for preview rendering. */
+	svg: string,
 };
 
 /**  A file of a partial commit: which of its changes against HEAD to commit. */
@@ -18262,13 +18445,58 @@ export type ProblemSeverity = "info" | "warning" | "error" |
 /**  The refactoring can't run at all; there is no edit. */
 "fatal";
 
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild = ProcessChild_Serialize | ProcessChild_Deserialize;
+
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild_Deserialize = {
+	pid: number,
+	label: string,
+	/**  Short, secret-safe context (e.g. `"MCP"`, crate name, script or subcommand). */
+	detail?: string | null,
+	bytes: number | null,
+	cpuPercent: number | null,
+	/**
+	 *  `true` for the row's own top process (showing its self CPU/memory);
+	 *  `false` for descendant processes.
+	 */
+	isSelf?: boolean,
+};
+
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild_Serialize = {
+	pid: number,
+	label: string,
+	/**  Short, secret-safe context (e.g. `"MCP"`, crate name, script or subcommand). */
+	detail?: string | null,
+	bytes: number | null,
+	cpuPercent: number | null,
+	/**
+	 *  `true` for the row's own top process (showing its self CPU/memory);
+	 *  `false` for descendant processes.
+	 */
+	isSelf?: boolean,
+};
+
 /**  Memory of one row of the breakdown. */
-export type ProcessMemory = {
+export type ProcessMemory = ProcessMemory_Serialize | ProcessMemory_Deserialize;
+
+/**  Memory of one row of the breakdown. */
+export type ProcessMemory_Deserialize = {
 	category: MemoryCategory,
 	label: string,
-	/**  Project, run kind or similar. */
+	/**  Project, task, run kind or similar. */
 	detail: string | null,
-	/**  The row's top process (the language server, run or terminal shell). */
+	/**  The row's top process (the language server, agent, run or terminal shell). */
 	pid: number,
 	/**  Number of processes counted in this row. */
 	processes: number,
@@ -18278,6 +18506,34 @@ export type ProcessMemory = {
 	 *  Monitor's "% CPU"); `None` on the first measurement of every process.
 	 */
 	cpuPercent: number | null,
+	/**
+	 *  Per-process breakdown when `processes > 1` (the root process itself plus
+	 *  its highest-usage descendants). Empty for single-process rows.
+	 */
+	children?: ProcessChild_Deserialize[],
+};
+
+/**  Memory of one row of the breakdown. */
+export type ProcessMemory_Serialize = {
+	category: MemoryCategory,
+	label: string,
+	/**  Project, task, run kind or similar. */
+	detail: string | null,
+	/**  The row's top process (the language server, agent, run or terminal shell). */
+	pid: number,
+	/**  Number of processes counted in this row. */
+	processes: number,
+	bytes: number | null,
+	/**
+	 *  CPU use since the previous measurement, in percent of one core (Activity
+	 *  Monitor's "% CPU"); `None` on the first measurement of every process.
+	 */
+	cpuPercent: number | null,
+	/**
+	 *  Per-process breakdown when `processes > 1` (the root process itself plus
+	 *  its highest-usage descendants). Empty for single-process rows.
+	 */
+	children?: ProcessChild_Serialize[],
 };
 
 export type Profile = {
@@ -22854,6 +23110,11 @@ export type TrustDecisions = {
 	projects: string[],
 	locations: string[],
 	restricted: string[],
+	/**
+	 *  Files trusted on their own, for editing them without a project. They grant nothing to their folder.
+	 *  Optional for the UI: an older server of a remote window doesn't send it.
+	 */
+	files?: string[],
 };
 
 export type TrustStatus = {

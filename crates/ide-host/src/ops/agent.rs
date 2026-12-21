@@ -4,15 +4,16 @@ use super::{Channel, blocking, blocking_value};
 use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
+use ide_agent::statusline::{input, run};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBatchCreated, AgentChange, AgentChanges,
     AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage,
     AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
-    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
-    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
-    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
+    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
+    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
     NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
@@ -21,7 +22,7 @@ use ide_agent::{
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
-use ide_core::{IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
+use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
 use ide_tools::InstallEvent;
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -897,6 +898,19 @@ pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: Agent
     host.automations.route_prompt(host, window, task, prompt, now).await
 }
 
+/// Stages client-uploaded attachment bytes into a read-only folder on the project host.
+#[command(trust = trusted)]
+pub async fn agent_stage_attachment(
+    host: &Host,
+    window: &str,
+    task: Option<String>,
+    name: String,
+    data_base64: String,
+) -> IdeResult<AgentStagedAttachment> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.stage_attachment(task.as_deref(), name, data_base64).await
+}
+
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
 /// starting a turn; its output goes to the agent with the next message.
 #[command(trust = trusted)]
@@ -1086,6 +1100,146 @@ pub async fn agent_refresh_usage_limits(host: &Host, window: &str, task: String)
 pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> IdeResult<AgentContextUsage> {
     host.require_trust(window)?;
     host.project(window)?.agents.context_usage(&task).await
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStatusline {
+    pub text: Option<String>,
+    pub refresh_interval_seconds: Option<u32>,
+}
+
+#[derive(Default)]
+pub(crate) struct StatuslineSlot {
+    latest: CancellationToken,
+    gate: Arc<tokio::sync::Mutex<()>>,
+    users: usize,
+}
+
+struct StatuslineRequest<'a> {
+    host: &'a Host,
+    project: &'a crate::Project,
+    task: &'a str,
+    id: RequestId,
+    cancel: CancellationToken,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl<'a> StatuslineRequest<'a> {
+    fn begin(host: &'a Host, window: &str, project: &'a crate::Project, task: &'a str, id: RequestId) -> Self {
+        let cancel = host.begin_project_request(window, id);
+        let mut slots = project.statuslines.lock();
+        let slot = slots.entry(task.to_owned()).or_default();
+        slot.users += 1;
+        if !cancel.is_cancelled() {
+            slot.latest.cancel();
+            slot.latest = cancel.clone();
+        }
+        Self { host, project, task, id, cancel, gate: slot.gate.clone() }
+    }
+}
+
+impl Drop for StatuslineRequest<'_> {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.host.end_request(self.id);
+        let mut slots = self.project.statuslines.lock();
+        if let Some(slot) = slots.get_mut(self.task) {
+            slot.users -= 1;
+            if slot.users == 0 {
+                slots.remove(self.task);
+            }
+        }
+    }
+}
+
+/// A failing command is retried every `refreshInterval` (5 s at the least); the log gets the
+/// failure when its category changes and then at most once a minute per task.
+static STATUSLINE_WARNED: LazyLock<Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>> =
+    LazyLock::new(Mutex::default);
+const STATUSLINE_WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn statusline_warning_due(
+    last: Option<&(String, std::time::Instant)>,
+    category: &str,
+    now: std::time::Instant,
+) -> bool {
+    last.is_none_or(|(prev, at)| prev != category || now.duration_since(*at) >= STATUSLINE_WARN_EVERY)
+}
+
+fn warn_statusline_failure(task_id: &str, category: &run::Category) {
+    let label = format!("{category:?}");
+    let now = std::time::Instant::now();
+    let mut warned = STATUSLINE_WARNED.lock().unwrap();
+    if statusline_warning_due(warned.get(task_id), &label, now) {
+        tracing::warn!(?category, "Claude Code status line failed");
+        warned.insert(task_id.to_owned(), (label, now));
+    }
+}
+
+/// Reads and runs Claude Code's status line on the project host.
+#[command(trust = trusted)]
+pub async fn agent_statusline(
+    host: &Host,
+    window: &str,
+    task_id: String,
+    request_id: RequestId,
+) -> IdeResult<AgentStatusline> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let enabled = || host.global_settings.read_effective(|s| s.agents.show_claude_status_line);
+    if !enabled() {
+        return Ok(AgentStatusline::default());
+    }
+    let task = project.agents.task_snapshot(&task_id).ok_or_else(|| IdeError::not_found("unknown agent task"))?;
+    if task.status == ide_agent::AgentStatus::Archived || !matches!(task.provider.as_str(), "claude" | "claude-acp") {
+        return Ok(AgentStatusline::default());
+    }
+
+    let request = StatuslineRequest::begin(host, window, &project, &task_id, request_id);
+    // Cancellation starts teardown. Wait for it to finish before spawning the replacement.
+    let _turn = tokio::select! {
+        biased;
+        () = request.cancel.cancelled() => return Ok(AgentStatusline::default()),
+        guard = request.gate.lock() => guard,
+    };
+    let source = project.clone();
+    let cancel = request.cancel.clone();
+    let prepared = blocking_value(move || {
+        if cancel.is_cancelled() || !source.is_trusted() || source.closed.is_cancelled() {
+            return None;
+        }
+        let config = source.agents.statusline_settings(&task, &source.root, source.is_trusted())?;
+        let stdin_json = input::build(&task, &source.root).to_string();
+        let spec = run::RunSpec {
+            command: config.command,
+            cwd: task.cwd.into_path_buf(),
+            stdin_json,
+            columns: run::COLUMNS,
+            timeout: run::DEFAULT_TIMEOUT,
+            env: Vec::new(),
+        };
+        Some((spec, config.refresh_interval_secs))
+    })
+    .await?;
+    let Some((spec, refresh_interval_seconds)) = prepared else {
+        return Ok(AgentStatusline::default());
+    };
+    if !project.is_trusted() || project.closed.is_cancelled() || !enabled() {
+        return Ok(AgentStatusline::default());
+    }
+    let text = match run::run(spec, request.cancel.clone()).await {
+        run::Outcome::Line(line) => {
+            STATUSLINE_WARNED.lock().unwrap().remove(&task_id);
+            Some(line)
+        }
+        run::Outcome::Failed(category) => {
+            warn_statusline_failure(&task_id, &category);
+            None
+        }
+        run::Outcome::Cancelled => return Ok(AgentStatusline::default()),
+    };
+    Ok(AgentStatusline { text, refresh_interval_seconds })
 }
 
 /// Stops the task's current turn, or with `subagent` only that subagent's work.
@@ -3132,6 +3286,9 @@ pub async fn agent_session_schedule_delete(host: &std::sync::Arc<Host>, window: 
     host.blocking(move || h.automations.delete_session_schedule(&h, &id)).await
 }
 
+#[cfg(all(test, unix))]
+mod statusline_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3658,7 +3815,7 @@ async fn build_observability_catalog(host: &Host, window: &str) -> Observability
         .as_ref()
         .map(|p| p.settings.effective().mcp_server.enabled)
         .unwrap_or_else(|| host.global_settings.effective().mcp_server.enabled);
-    let ide_mcp_tool_count = crate::mcp::list_tools_for_window(host, window).len() as u32;
+    let ide_mcp_tool_count = crate::mcp::active_tool_count_for_window(host, window);
 
     let ide_wasm_plugins = match host.plugin_host() {
         Some(plugin_host) => {
@@ -4066,6 +4223,7 @@ ide_command::domain!(
     agent_preview_copilot_models,
     agent_probe,
     agent_prompt,
+    agent_stage_attachment,
     agent_providers,
     agent_model_services,
     agent_set_model_services,
@@ -4104,6 +4262,7 @@ ide_command::domain!(
     agent_skills_list,
     agent_skills_preview,
     agent_skills_set_mode,
+    agent_statusline,
     agent_stop_background,
     agent_subscribe,
     agent_subscribe_mobile,

@@ -4219,13 +4219,23 @@ fn prompts_become_acp_content_blocks() {
         blocks(&p, &[], None),
         [
             json!({"type": "text", "text": "look"}),
-            json!({"type": "resource_link", "uri": "file:///p/my%20file.rs", "name": "my file.rs"}),
+            json!({"type": "resource_link", "uri": "file:///p/my%20file.rs", "name": "my file.rs", "mimeType": "text/x-rust"}),
             json!({"type": "image", "mimeType": "image/png", "data": "AAA"}),
         ]
     );
     assert_eq!(
-        blocks(&p, &[Some("fn a() {}".into())], None)[1],
-        json!({"type": "resource", "resource": {"uri": "file:///p/my%20file.rs", "text": "fn a() {}"}})
+        blocks(
+            &p,
+            &[PreparedFile {
+                inline: Some(PreparedInline::Text("fn a() {}".into())),
+                mime_type: Some("text/x-rust"),
+                size: Some(9),
+                staged_path: None,
+                readonly_snapshot: false,
+            }],
+            None
+        )[1],
+        json!({"type": "resource", "resource": {"uri": "file:///p/my%20file.rs", "text": "fn a() {}", "mimeType": "text/x-rust"}})
     );
     // A slash command goes through as typed: the agent runs it.
     let skill = clean(text(" /triage dry-run\n")).unwrap();
@@ -4243,6 +4253,208 @@ fn prompts_become_acp_content_blocks() {
         AgentPrompt { text: "```txt\nlog line\n```\nWhy does this fail?".into(), ..AgentPrompt::default() };
     assert_eq!(title_of(&fenced_first), "Why does this fail?");
     assert!(clean(text(" ")).is_none());
+}
+
+#[test]
+fn prepare_file_populates_mime_and_size_and_caps_eager_text_embedding() {
+    let dir = tempfile::tempdir().unwrap();
+    let small_md = dir.path().join("notes.md");
+    std::fs::write(&small_md, "# hello\n").unwrap();
+    let large_csv = dir.path().join("metrics.csv");
+    std::fs::write(&large_csv, "a,b\n".repeat(10_000)).unwrap();
+    let small_pdf = dir.path().join("spec.pdf");
+    std::fs::write(&small_pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let video = dir.path().join("demo.mp4");
+    std::fs::write(&video, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let folder = dir.path().join("v1.0");
+    std::fs::create_dir(&folder).unwrap();
+
+    let prompt = AgentPrompt {
+        text: "inspect".into(),
+        files: vec![
+            IpcPath(small_md.clone()),
+            IpcPath(large_csv.clone()),
+            IpcPath(small_pdf.clone()),
+            IpcPath(video.clone()),
+            IpcPath(folder.clone()),
+        ],
+        ..Default::default()
+    };
+    let prepared: Vec<_> = prompt
+        .files
+        .iter()
+        .map(|f| prepare_file(&f.0, PrepareOptions { embedded: true, audio: false, documents: false }))
+        .collect();
+    let out = blocks(&prompt, &prepared, None);
+
+    // Small UTF-8 text embeds when allowed.
+    assert_eq!(out[1]["type"], "resource");
+    assert_eq!(out[1]["resource"]["mimeType"], "text/markdown");
+    assert_eq!(out[1]["resource"]["text"], "# hello\n");
+
+    // Large CSV (> 32 KiB) stays a resource_link with mimeType + size.
+    assert_eq!(out[2]["type"], "resource_link");
+    assert_eq!(out[2]["mimeType"], "text/csv");
+    assert_eq!(out[2]["size"], 40_000);
+
+    // Even a small ASCII PDF is never embedded as raw text when documents capability is off.
+    assert_eq!(out[3]["type"], "resource_link");
+    assert_eq!(out[3]["mimeType"], "application/pdf");
+    assert_eq!(out[3]["size"], 15);
+
+    // Video carries mimeType and size.
+    assert_eq!(out[4]["type"], "resource_link");
+    assert_eq!(out[4]["mimeType"], "video/mp4");
+    assert_eq!(out[4]["size"], 12);
+
+    // Directories omit mimeType and size even when their name contains a dot.
+    assert_eq!(out[5]["type"], "resource_link");
+    assert!(out[5].get("mimeType").is_none());
+    assert!(out[5].get("size").is_none());
+
+    // When allow_embed is false, small UTF-8 files stay resource_link with mimeType and size.
+    let no_embed = prepare_file(&small_md, PrepareOptions::default());
+    assert_eq!(no_embed.inline, None);
+    assert_eq!(no_embed.mime_type, Some("text/markdown"));
+    assert_eq!(no_embed.size, Some(8));
+}
+
+#[test]
+fn prepare_file_emits_audio_and_pdf_blocks_when_agent_supports_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("spec.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let wav = dir.path().join("clip.wav");
+    std::fs::write(&wav, b"RIFFdata").unwrap();
+
+    let prompt = AgentPrompt {
+        text: "review".into(),
+        files: vec![IpcPath(pdf.clone()), IpcPath(wav.clone())],
+        ..Default::default()
+    };
+
+    // With audio + documents enabled, emit ACP `resource` blob for PDF and ACP `audio` block for audio.
+    let full_opts = PrepareOptions { embedded: true, audio: true, documents: true };
+    let prepared: Vec<_> = prompt.files.iter().map(|f| prepare_file(&f.0, full_opts)).collect();
+    let out = blocks(&prompt, &prepared, None);
+    assert_eq!(
+        out[1],
+        json!({
+            "type": "resource",
+            "resource": {
+                "uri": file_uri(&pdf),
+                "mimeType": "application/pdf",
+                "blob": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"%PDF-1.4\n%%EOF\n"),
+            }
+        })
+    );
+    assert_eq!(
+        out[2],
+        json!({
+            "type": "audio",
+            "mimeType": "audio/wav",
+            "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"RIFFdata"),
+        })
+    );
+
+    // Without audio or documents capabilities, both cleanly fall back to resource_link with metadata.
+    let fallback: Vec<_> = prompt.files.iter().map(|f| prepare_file(&f.0, PrepareOptions::default())).collect();
+    let out_fallback = blocks(&prompt, &fallback, None);
+    assert_eq!(out_fallback[1]["type"], "resource_link");
+    assert_eq!(out_fallback[1]["mimeType"], "application/pdf");
+    assert_eq!(out_fallback[2]["type"], "resource_link");
+    assert_eq!(out_fallback[2]["mimeType"], "audio/wav");
+
+    // Capabilities wire audio and documents from Negotiated initialize response.
+    let init = acp::Negotiated::from_initialize(&json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {
+            "promptCapabilities": { "image": true, "audio": true, "embeddedContext": true },
+            "_meta": { "openidea": { "documents": true } }
+        }
+    }));
+    let (caps, embedded) = capabilities_of(&init);
+    assert!(embedded);
+    assert!(caps.images && caps.audio && caps.documents);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn external_files_stage_readonly_and_cleanup_on_task_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let downloads = dir.path().join("downloads");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&downloads).unwrap();
+    let workspace_file = repo.join("notes.md");
+    let external_file = downloads.join("report.csv");
+    std::fs::write(&workspace_file, "# in repo\n").unwrap();
+    std::fs::write(&external_file, "a,b\n".repeat(10_000)).unwrap();
+
+    let stage_dir = attachments::task_dir(dir.path(), "t-stage");
+    let draft_stage = attachments::draft_dir(dir.path());
+    let workspace_roots = vec![repo.clone()];
+    let stage_roots = vec![stage_dir.clone(), draft_stage];
+
+    let prompt = AgentPrompt {
+        text: "compare".into(),
+        files: vec![IpcPath(workspace_file.clone()), IpcPath(external_file.clone())],
+        ..Default::default()
+    };
+    let prepared: Vec<_> = prompt
+        .files
+        .iter()
+        .map(|f| {
+            prepare_prompt_file(
+                &f.0,
+                PrepareOptions { embedded: true, audio: false, documents: false },
+                &workspace_roots,
+                &stage_roots,
+                &stage_dir,
+            )
+        })
+        .collect();
+
+    // Workspace file stays uncopied; external file is staged into task_dir as a read-only copy.
+    assert!(prepared[0].staged_path.is_none());
+    assert!(!prepared[0].readonly_snapshot);
+    let staged_path = prepared[1].staged_path.as_ref().expect("external file staged");
+    assert!(staged_path.starts_with(&stage_dir));
+    assert!(prepared[1].readonly_snapshot);
+    assert!(std::fs::metadata(staged_path).unwrap().permissions().readonly());
+
+    let out = blocks(&prompt, &prepared, None);
+    assert_eq!(out[2]["type"], "resource_link");
+    assert_eq!(out[2]["uri"], file_uri(staged_path));
+    assert_eq!(out[2]["name"], "report.csv");
+    assert_eq!(out[3]["_meta"]["openidea"]["stagedAttachments"], true);
+    assert!(out[3]["text"].as_str().unwrap().contains("Read-only attached file snapshot (do not edit):"));
+
+    // Client-to-host upload staging and cleanup on delete via AgentManager.
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(dir.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let payload = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"col1,col2\n1,2\n");
+    let uploaded = mgr.stage_attachment(Some(&task.id), "upload.csv".into(), payload.clone()).await.unwrap();
+    assert_eq!(uploaded.name, "upload.csv");
+    assert_eq!(uploaded.size, 14);
+    assert_eq!(uploaded.mime_type.as_deref(), Some("text/csv"));
+    assert!(uploaded.path.0.exists());
+    assert!(mgr.stage_attachment(Some("../bad"), "x.txt".into(), payload).await.is_err());
+
+    let task_attach_dir = attachments::task_dir(&dir.path().join("store"), &task.id);
+    assert!(task_attach_dir.exists());
+    mgr.delete(&task.id, false, false).await.unwrap();
+    assert!(!task_attach_dir.exists());
+    shut_down(&mgr, &agent).await;
 }
 
 fn editor_at(path: &Path, visible: bool, dirty: bool) -> EditorContext {
@@ -10923,6 +11135,65 @@ async fn unexpected_exit_on_disk_tags_interrupted_lazily_without_rewriting_untou
     // Shutting down without touching the task does not eagerly load or rewrite its conversation file.
     mgr.shutdown();
     assert_eq!(std::fs::read(&run_path).unwrap(), raw_run);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn running_processes_reports_live_agent_pids_and_clears_on_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agents_dir = tmp.path().join("agents");
+    provider::set_builtin_command(
+        &agents_dir,
+        None,
+        "copilot",
+        Some(&tmp.path().join("missing-copilot").to_string_lossy()),
+    )
+    .unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let next_pid = Arc::new(AtomicU32::new(7100));
+    let connector: Connector = {
+        let agent = agent.clone();
+        let next_pid = next_pid.clone();
+        Arc::new(move |_spec, _cwd, client, _stderr| {
+            let (a, b) = duplex(1 << 20);
+            let (ar, aw) = tokio::io::split(a);
+            let (br, bw) = tokio::io::split(b);
+            agent.servers.lock().push(Peer::connect_framed(br, bw, agent.clone(), Framing::Lines));
+            let pid = Arc::new(AtomicU32::new(next_pid.fetch_add(1, Ordering::Relaxed)));
+            Ok(Peer::connect_framed_with_pid(ar, aw, client, Framing::Lines, pid))
+        })
+    };
+    let mgr = AgentManager::with_connector(
+        AgentPaths {
+            project_root: tmp.path().to_path_buf(),
+            store_dir: tmp.path().join("store"),
+            worktrees_dir: tmp.path().join("worktrees"),
+            models_file: tmp.path().join("models.json"),
+            cli_dir: tmp.path().join("agent-cli"),
+            custom_agents_dir: Some(agents_dir),
+            home_dir: Some(tmp.path().to_path_buf()),
+            env_secrets: None,
+            catalogs: Arc::default(),
+        },
+        tokio::runtime::Handle::current(),
+        connector,
+    );
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "copilot".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.rename(&task.id, "Profile checkout worker").unwrap();
+
+    let procs = mgr.running_processes();
+    assert_eq!(procs.len(), 1);
+    assert_eq!(procs[0].pid, 7100);
+    assert_eq!(procs[0].task_id, task.id);
+    assert_eq!(procs[0].provider_id, "copilot");
+    assert_eq!(procs[0].provider_name, "GitHub Copilot");
+    assert_eq!(procs[0].title, "Profile checkout worker");
+
+    shut_down(&mgr, &agent).await;
+    assert!(mgr.running_processes().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -9,6 +9,7 @@
 
 mod acp;
 mod async_questions;
+mod attachments;
 pub mod automation;
 mod backend_changes;
 mod catalogs;
@@ -39,6 +40,7 @@ pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+pub mod statusline;
 pub mod swarm;
 mod swarm_mcp;
 mod timeline;
@@ -241,8 +243,15 @@ pub(crate) const STEER_TAKEN_NOTIFICATION: &str = "_openidea/steer_taken";
 pub(crate) const STEER_DROPPED_NOTIFICATION: &str = "_openidea/steer_dropped";
 /// Asks the agent to take the steered message `id` that waits for it at once.
 const STEER_NOW_METHOD: &str = "_openidea/steer_now";
-/// Referenced files up to this size are embedded in the prompt (when the agent takes it).
-const MAX_EMBED: u64 = 256 * 1024;
+/// Small UTF-8 referenced files up to this size are embedded in the prompt when the agent
+/// requests `embeddedContext`. Larger files (CSVs, Markdown, logs, large sources) are sent as
+/// `resource_link` references with `mimeType` and `size` so coding agents inspect them on demand.
+const MAX_EMBED: u64 = 32 * 1024;
+/// Maximum audio file size inlined as an ACP `audio` block when `promptCapabilities.audio` is advertised.
+const MAX_AUDIO_INLINE_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum PDF size inlined as an ACP `resource` blob when native document support is advertised;
+/// larger PDFs stay `resource_link` so agent tools can paginate them on disk.
+const MAX_DOCUMENT_INLINE_BYTES: u64 = 10 * 1024 * 1024;
 /// How long a probe waits for the agent to answer `initialize`.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the session import waits for an ACP agent to start and list its sessions.
@@ -376,6 +385,17 @@ pub struct AgentManager {
     swarms: swarm::Swarms,
     catalog_generation: AtomicU64,
     organization: Mutex<()>,
+}
+
+/// A live local OS process owned by a task in an [`AgentManager`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentProcess {
+    pub pid: u32,
+    pub task_id: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub title: String,
+    pub project_root: Option<PathBuf>,
 }
 
 pub struct AgentPaths {
@@ -1569,6 +1589,9 @@ pub struct McpCallerSession {
     /// Task id of the live agent session owning this capability nonce.
     pub task_id: String,
     pub is_automation_session: bool,
+    /// Automation id owning this task when it was created for an [`AgentAutomation`], regardless
+    /// of whether a scheduled turn is currently active (used for session-start `tools/list` gating).
+    pub task_automation_id: Option<String>,
     /// `true` while the task is actively executing an unattended scheduled turn
     /// (`AgentAutomation`, `Send Later`, or `/loop`).
     pub in_scheduled_turn: bool,
@@ -2008,6 +2031,32 @@ impl AgentManager {
                 || !state.background_tasks.is_empty()
                 || matches!(state.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
         })
+    }
+
+    /// Live local OS processes currently owned by tasks in this manager.
+    pub fn running_processes(&self) -> Vec<AgentProcess> {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let mut out = Vec::new();
+        for task in tasks {
+            let pid =
+                task.live.lock().as_ref().and_then(|l| (!l.peer.is_closed()).then(|| l.peer.pid()).flatten()).or_else(
+                    || task.connecting_peer.lock().as_ref().and_then(|p| (!p.is_closed()).then(|| p.pid()).flatten()),
+                );
+            let Some(pid) = pid else { continue };
+            let (provider_id, title, project_root) = {
+                let state = task.state.lock();
+                (
+                    state.task.provider.clone(),
+                    state.task.title.clone(),
+                    state.task.project_root.as_ref().map(|p| p.to_path_buf()),
+                )
+            };
+            let provider_name =
+                self.shared.provider_metadata(&provider_id).map(|p| p.name).unwrap_or_else(|| provider_id.clone());
+            out.push(AgentProcess { pid, task_id: task.id.clone(), provider_id, provider_name, title, project_root });
+        }
+        out.sort_by_key(|p| p.pid);
+        out
     }
 
     /// Sets the callback used to read the active command execution security policy.
@@ -5088,10 +5137,17 @@ impl AgentManager {
             .is_some_and(|l| !l.peer.is_closed() && l.mcp_nonce.as_ref().is_some_and(|guard| guard.nonce == nonce));
         let s = task.state.lock();
         let is_automation_session = s.task.automation.is_some();
+        let task_automation_id = s.task.automation.as_ref().map(|a| a.automation_id.clone());
         let in_scheduled_turn = s.active_scheduled_turn.is_some();
         let active_automation_id =
             if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
-        Some(McpCallerSession { task_id, is_automation_session, in_scheduled_turn, active_automation_id })
+        Some(McpCallerSession {
+            task_id,
+            is_automation_session,
+            task_automation_id,
+            in_scheduled_turn,
+            active_automation_id,
+        })
     }
 
     /// Returns the store directory holding persisted task files and local observability summaries.
@@ -5606,6 +5662,10 @@ impl AgentManager {
             if Self::store_contains(&store, &applied) {
                 let _ = std::fs::remove_dir_all(applied);
             }
+            let staged = attachments::task_dir(&store, id);
+            if Self::store_contains(&store, &staged) {
+                attachments::remove_dir(&staged);
+            }
             if Self::store_contains(&store, &skills::farm_dir(&store, id)) {
                 skills::remove_farm(&store, id);
             }
@@ -5618,6 +5678,46 @@ impl AgentManager {
 
     fn store_contains(store: &Path, path: &Path) -> bool {
         ide_core::canonicalize(path).is_ok_and(|resolved| resolved != store && resolved.starts_with(store))
+    }
+
+    /// Stages client-uploaded attachment bytes (for remote, web, or mobile windows) into a
+    /// read-only host folder scoped to `task` (or the draft staging folder before creation).
+    pub async fn stage_attachment(
+        &self,
+        task: Option<&str>,
+        name: String,
+        data_base64: String,
+    ) -> IdeResult<AgentStagedAttachment> {
+        let max_b64 = attachments::MAX_UPLOAD_BYTES.div_ceil(3) * 4 + 16;
+        if data_base64.len() > max_b64 {
+            return Err(IdeError::invalid("attachment exceeds 25 MB upload limit"));
+        }
+        let dir = match task {
+            Some(id) => {
+                if !attachments::valid_task_id(id) {
+                    return Err(IdeError::invalid("invalid task id"));
+                }
+                attachments::task_dir(&self.shared.paths.store_dir, id)
+            }
+            None => attachments::draft_dir(&self.shared.paths.store_dir),
+        };
+        let staged = tokio::task::spawn_blocking(move || -> IdeResult<attachments::StagedFile> {
+            let trimmed: String = data_base64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, trimmed.as_bytes())
+                .map_err(|_| IdeError::invalid("invalid base64 attachment payload"))?;
+            if bytes.len() > attachments::MAX_UPLOAD_BYTES {
+                return Err(IdeError::invalid("attachment exceeds 25 MB upload limit"));
+            }
+            attachments::stage_bytes(&dir, &name, &bytes)
+        })
+        .await
+        .map_err(|e| IdeError::internal(format!("staging task failed: {e}")))??;
+        Ok(AgentStagedAttachment {
+            path: IpcPath(staged.path),
+            name: staged.name,
+            size: staged.size,
+            mime_type: staged.mime_type.map(str::to_owned),
+        })
     }
 
     /// Files the task changed since it started.
@@ -9163,13 +9263,44 @@ impl Task {
 
     /// The prompt as ACP content blocks for `live`'s agent.
     async fn content(&self, live: &Live, prompt: &AgentPrompt) -> Vec<Value> {
-        let contents = if live.embedded && !prompt.files.is_empty() {
+        let prepared = if !prompt.files.is_empty() {
             let files: Vec<PathBuf> = prompt.files.iter().map(|f| f.0.clone()).collect();
-            tokio::task::spawn_blocking(move || files.iter().map(|f| embeddable(f)).collect()).await.unwrap_or_default()
+            let options = PrepareOptions {
+                embedded: live.embedded,
+                audio: live.capabilities.audio,
+                documents: live.capabilities.documents,
+            };
+            let (cwd, root) = {
+                let s = self.state.lock();
+                (
+                    s.task.cwd.0.clone(),
+                    s.task
+                        .project_root
+                        .as_ref()
+                        .map(|r| r.0.clone())
+                        .unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                )
+            };
+            let extra_roots = self.shared.workspace_roots.read().clone();
+            let task_stage = attachments::task_dir(&self.shared.paths.store_dir, &self.id);
+            let draft_stage = attachments::draft_dir(&self.shared.paths.store_dir);
+            tokio::task::spawn_blocking(move || {
+                let mut workspace_roots = vec![cwd, root];
+                if let Some(hook) = extra_roots {
+                    workspace_roots.extend(hook());
+                }
+                let stage_roots = [task_stage.clone(), draft_stage];
+                files
+                    .iter()
+                    .map(|f| prepare_prompt_file(f, options, &workspace_roots, &stage_roots, &task_stage))
+                    .collect()
+            })
+            .await
+            .unwrap_or_default()
         } else {
             Vec::new()
         };
-        blocks(prompt, &contents, self.editor_note(prompt).await)
+        blocks(prompt, &prepared, self.editor_note(prompt).await)
     }
 
     async fn editor_note(&self, prompt: &AgentPrompt) -> Option<String> {
@@ -11357,9 +11488,35 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
     (Vec::new(), false)
 }
 
+/// Capability flags that govern inline file encoding for a connected agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PrepareOptions {
+    embedded: bool,
+    audio: bool,
+    documents: bool,
+}
+
+/// Inline representation prepared for a referenced file when the agent supports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreparedInline {
+    Text(String),
+    Audio { mime_type: &'static str, data: String },
+    Blob { mime_type: &'static str, data: String },
+}
+
+/// On-disk metadata and optional inline payload gathered for a referenced file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PreparedFile {
+    inline: Option<PreparedInline>,
+    mime_type: Option<&'static str>,
+    size: Option<u64>,
+    staged_path: Option<PathBuf>,
+    readonly_snapshot: bool,
+}
+
 /// ACP content blocks, with text and inline images in prompt order. File references and
 /// attachments without an inline label follow the prompt.
-fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<String>) -> Vec<Value> {
+fn blocks(prompt: &AgentPrompt, prepared: &[PreparedFile], editor: Option<String>) -> Vec<Value> {
     let mut out = Vec::new();
     let mut inline: HashMap<_, _> =
         prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
@@ -11395,12 +11552,70 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<Stri
             "_meta": { "openidea": { "editorContext": true } },
         }));
     }
+    let mut readonly_notes = Vec::new();
     for (i, f) in prompt.files.iter().enumerate() {
-        let uri = file_uri(&f.0);
-        out.push(match contents.get(i).cloned().flatten() {
-            Some(text) => json!({ "type": "resource", "resource": { "uri": uri, "text": text } }),
-            None => json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) }),
+        let file = prepared.get(i);
+        let effective = file.and_then(|p| p.staged_path.as_deref()).unwrap_or(&f.0);
+        let uri = file_uri(effective);
+        let mime_type = match file {
+            Some(p) => p.mime_type,
+            None => mime_type_for_path(effective),
+        };
+        let is_readonly_snapshot = file.is_some_and(|p| p.readonly_snapshot);
+        out.push(match file.and_then(|p| p.inline.as_ref()) {
+            Some(PreparedInline::Text(text)) => {
+                let mut resource = json!({ "uri": uri, "text": text });
+                if let Some(mime) = mime_type {
+                    resource["mimeType"] = json!(mime);
+                }
+                if is_readonly_snapshot {
+                    readonly_notes.push(ide_core::ipc_path::to_ipc(effective));
+                }
+                json!({ "type": "resource", "resource": resource })
+            }
+            Some(PreparedInline::Audio { mime_type, data }) => {
+                json!({ "type": "audio", "mimeType": mime_type, "data": data })
+            }
+            Some(PreparedInline::Blob { mime_type, data }) => {
+                json!({ "type": "resource", "resource": { "uri": uri, "mimeType": mime_type, "blob": data } })
+            }
+            None => {
+                let mut link = json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) });
+                if let Some(mime) = mime_type {
+                    link["mimeType"] = json!(mime);
+                }
+                if let Some(size) = file.and_then(|p| p.size) {
+                    link["size"] = json!(size);
+                }
+                if is_readonly_snapshot {
+                    readonly_notes.push(ide_core::ipc_path::to_ipc(effective));
+                }
+                link
+            }
         });
+    }
+    if !readonly_notes.is_empty() {
+        let lines: Vec<String> = readonly_notes
+            .into_iter()
+            .map(|p| {
+                let safe: String = p
+                    .chars()
+                    .flat_map(|c| match c {
+                        '<' => "&lt;".chars().collect::<Vec<_>>(),
+                        '>' => "&gt;".chars().collect(),
+                        '&' => "&amp;".chars().collect(),
+                        c if c.is_control() => vec!['\u{FFFD}'],
+                        c => vec![c],
+                    })
+                    .collect();
+                format!("Read-only attached file snapshot (do not edit): {safe}")
+            })
+            .collect();
+        out.push(json!({
+            "type": "text",
+            "text": format!("<ide-context>\n{}\n</ide-context>", lines.join("\n")),
+            "_meta": { "openidea": { "stagedAttachments": true } },
+        }));
     }
     out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
@@ -11453,13 +11668,151 @@ fn editor_context_text(editor: &EditorContext, cwd: &Path, project_root: Option<
     }
 }
 
-/// The text of a referenced file, when it is a small UTF-8 file.
-fn embeddable(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_EMBED {
-        return None;
+/// MIME type inferred from a path's extension for ACP `resource_link` / `resource` metadata.
+pub(crate) fn mime_type_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        // Documents
+        "pdf" => "application/pdf",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "rtf" => "application/rtf",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        // Structured & plain text
+        "md" | "markdown" | "mdx" => "text/markdown",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "txt" | "log" => "text/plain",
+        "json" | "jsonc" | "jsonl" => "application/json",
+        "xml" => "application/xml",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "sql" => "application/sql",
+        // Source code
+        "rs" => "text/x-rust",
+        "ts" | "tsx" => "text/typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "text/javascript",
+        "py" => "text/x-python",
+        "java" => "text/x-java-source",
+        "kt" | "kts" => "text/x-kotlin",
+        "go" => "text/x-go",
+        "c" | "h" => "text/x-c",
+        "cpp" | "cc" | "cxx" | "hpp" => "text/x-c++",
+        "cs" => "text/x-csharp",
+        "rb" => "text/x-ruby",
+        "php" => "text/x-php",
+        "swift" => "text/x-swift",
+        "sh" | "bash" | "zsh" => "text/x-shellscript",
+        // Images
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "tif" | "tiff" => "image/tiff",
+        "ico" => "image/x-icon",
+        // Audio
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "flac" => "audio/flac",
+        "weba" => "audio/webm",
+        // Video
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        // Archives
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "7z" => "application/x-7z-compressed",
+        _ => return None,
+    })
+}
+
+fn is_non_text_mime(mime: &str) -> bool {
+    mime == "application/pdf"
+        || mime == "application/msword"
+        || mime == "application/rtf"
+        || mime == "application/zip"
+        || mime == "application/gzip"
+        || mime == "application/x-tar"
+        || mime == "application/x-7z-compressed"
+        || mime.starts_with("application/vnd.")
+        || (mime.starts_with("image/") && mime != "image/svg+xml")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+}
+
+/// Metadata (MIME type, size) and capability-gated inline representation for a referenced file.
+fn prepare_file(path: &Path, options: PrepareOptions) -> PreparedFile {
+    let mime_type = mime_type_for_path(path);
+    let Ok(meta) = std::fs::metadata(path) else {
+        return PreparedFile { mime_type, ..PreparedFile::default() };
+    };
+    if !meta.is_file() {
+        return PreparedFile::default();
     }
-    String::from_utf8(std::fs::read(path).ok()?).ok()
+    let size = Some(meta.len());
+    let inline = if options.audio
+        && let Some(mime) = mime_type.filter(|m| m.starts_with("audio/"))
+        && meta.len() <= MAX_AUDIO_INLINE_BYTES
+    {
+        std::fs::read(path).ok().filter(|b| !b.is_empty()).map(|bytes| PreparedInline::Audio {
+            mime_type: mime,
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        })
+    } else if options.documents && mime_type == Some("application/pdf") && meta.len() <= MAX_DOCUMENT_INLINE_BYTES {
+        std::fs::read(path).ok().filter(|b| !b.is_empty()).map(|bytes| PreparedInline::Blob {
+            mime_type: "application/pdf",
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        })
+    } else if options.embedded && meta.len() <= MAX_EMBED && !mime_type.is_some_and(is_non_text_mime) {
+        std::fs::read(path).ok().and_then(|bytes| String::from_utf8(bytes).ok()).map(PreparedInline::Text)
+    } else {
+        None
+    };
+    PreparedFile { inline, mime_type, size, staged_path: None, readonly_snapshot: false }
+}
+
+/// Resolves a prompt file against workspace roots and stages external files as read-only copies.
+fn prepare_prompt_file(
+    path: &Path,
+    options: PrepareOptions,
+    workspace_roots: &[PathBuf],
+    stage_roots: &[PathBuf],
+    task_stage_dir: &Path,
+) -> PreparedFile {
+    if attachments::is_within_any(path, stage_roots) {
+        let mut prepared = prepare_file(path, options);
+        prepared.readonly_snapshot = true;
+        return prepared;
+    }
+    if attachments::is_within_any(path, workspace_roots) {
+        return prepare_file(path, options);
+    }
+    if let Ok(staged) = attachments::stage_external_file(task_stage_dir, path, workspace_roots) {
+        let mut prepared = prepare_file(&staged.path, options);
+        prepared.staged_path = Some(staged.path);
+        prepared.readonly_snapshot = true;
+        return prepared;
+    }
+    prepare_file(path, options)
 }
 
 /// A task file from before a field existed, with that field's empty value.
@@ -11747,6 +12100,8 @@ fn capabilities_of(init: &acp::Negotiated) -> (AgentCapabilities, bool) {
         background_tasks: meta("/openidea/backgroundTasks"),
         context_usage: meta("/openidea/contextUsage"),
         usage_limits: false,
+        audio: init.prompt("audio"),
+        documents: init.prompt("documents") || meta("/openidea/documents"),
     };
     (capabilities, init.prompt("embeddedContext"))
 }
