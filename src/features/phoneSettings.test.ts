@@ -10,6 +10,7 @@ it("registers Project on the left before the desktop client renders its tool win
   const phone = activateLiteFeatures();
   useFormFactor.setState({ formFactor: "desktop", touch: false });
   try {
+    expect(useContributions.getState().toolWindows.has("terminal")).toBe(true);
     expect(useContributions.getState().toolWindows.get("project")?.anchor).toBe("left");
   } finally {
     phone.dispose();

@@ -8,6 +8,7 @@ import { setContext } from "@/platform/context";
 import { t } from "@/platform/i18n";
 import { commands, isTauri, type TerminalSessionInfo } from "@/platform/ipc";
 import { basename } from "@/platform/project";
+import { commandSession } from "@/platform/hostCommands";
 import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { maybeEditorService, toolWindowService } from "@/workbench/contributions";
@@ -881,13 +882,14 @@ function adopt(info: { id: number; title: string; cwd?: string }, root: string) 
  */
 async function reconcileLiveTerminals(scope: string, root: string, remote: boolean) {
   if (!isTauri()) return;
+  const owner = commandSession();
   let live: TerminalSessionInfo[];
   try {
     live = await commands.termList();
   } catch {
     return;
   }
-  if (boundScope !== scope || !live.length) return;
+  if (owner !== commandSession() || boundScope !== scope || !live.length) return;
   const claimed = claimedTerminals();
   // A local window lists its own PTYs as shown: those it restores itself.
   for (const info of live) if (!claimed.has(info.id) && (remote || !info.shown)) adopt(info, root);

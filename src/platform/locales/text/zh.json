@@ -8080,6 +8080,8 @@
   "Overwrite": "覆盖",
   "Overwrite Branch {name}": "覆盖分支 {name}",
   "Overwrite existing branch": "覆盖现有分支",
+  "Upload limit: 8 MiB": "单文件上传上限为 8 MiB",
+  "Overwrite existing file?": "覆盖已有文件？",
   "Overwrite existing files": "覆盖现有文件",
   "Overwriting '{name}' will drop local commits in {repositories}.": "覆盖 '{name}' 将丢弃 {repositories} 中的本地提交。",
   "Overwriting '{name}' will drop local commits.": "覆盖 '{name}' 将丢弃本地提交。",

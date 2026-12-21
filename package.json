@@ -11,7 +11,7 @@
     "dev:lite": "cd mobile && tauri dev",
     "build:lite": "cd mobile && tauri build --no-bundle",
     "package:lite": "cd mobile && tauri build --bundles nsis",
-    "test:lite": "vitest run scripts/lite.test.ts src/phone/ src/features/phoneSettings.test.ts src/features/app/__tests__/windowClose.test.ts",
+    "test:lite": "vitest run src/features/terminal/session.test.ts src/features/terminal/persist.test.ts src/features/project-tree/download.test.ts src/features/project-tree/liteTransfer.test.ts scripts/lite.test.ts src/phone/ src/features/phoneSettings.test.ts src/features/app/__tests__/windowClose.test.ts",
     "verify:lite": "pnpm typecheck && pnpm test:lite && pnpm build:phone --mode lite",
     "build": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit && vite build && node scripts/check-webkit.ts",
     "build:phone": "vite build --config vite.phone.config.ts --outDir dist-phone",

@@ -7,6 +7,7 @@ import { createElement } from "react";
 import { registerActions } from "@/platform/actions";
 import { commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { commandSession } from "@/platform/hostCommands";
 import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { useSystemFontStore } from "@/platform/systemFonts";
 import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
@@ -51,7 +52,7 @@ import type { SessionOptions } from "./session";
  */
 function loadForLiveTerminals(root: string) {
   if (!isTauri()) return;
-  const remote = isRemoteWindow();
+  const remote = import.meta.env.MODE === "lite" || isRemoteWindow();
   void commands
     .termList()
     .then(async (list) => {
@@ -540,10 +541,14 @@ export function activate(): () => void {
     (() => {
       const root = useProject.getState().project?.root;
       if (root && !terminalRuntime()) loadForLiveTerminals(root);
+      let owner = commandSession();
       let prevLocation = projectLocation(useProject.getState().project?.root);
       return useProject.subscribe((s) => {
         const nextLocation = projectLocation(s.project?.root);
-        if (nextLocation === prevLocation) return;
+        const rebound = import.meta.env.MODE === "lite" && owner !== commandSession();
+        owner = commandSession();
+        if (nextLocation === prevLocation && !rebound) return;
+        if (rebound && nextLocation === prevLocation) terminalRuntime()?.unbindTerminals();
         const wasRemote =
           !!prevLocation && (prevLocation.startsWith("phone:") || parseRemoteLocation(prevLocation) !== null);
         prevLocation = nextLocation;

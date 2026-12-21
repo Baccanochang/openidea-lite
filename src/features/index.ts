@@ -207,12 +207,13 @@ export function activatePhoneFeatures() {
 }
 
 export function activateLiteFeatures() {
-  return activateClientFeatures(true);
+  return activateClientFeatures(true, true);
 }
 
-function activateClientFeatures(withProjectTree: boolean) {
+function activateClientFeatures(withProjectTree: boolean, lite = false) {
   const started = new Set(PHONE_STARTUP);
   // Only MobileShell starts deferred tools from the phone's navigation bar.
+  if (lite) started.add("terminal");
   if (withProjectTree) started.add("project-tree");
   const disposers = [
     activateAll(

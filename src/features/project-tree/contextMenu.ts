@@ -50,6 +50,7 @@ import {
   reloadFromDisk,
   revealInFinder,
 } from "./operations";
+import { liteUpload } from "./liteTransfer";
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
 import { ensureMenuProjectType, menuProjectTypes } from "./projectTypes";
@@ -435,6 +436,8 @@ export function contextMenuItems(
       { kind: "separator" },
       ...menuGroupItems("openIn", menuGroupContext(nodes)),
     ]),
+    inWorkspace && single?.dir && liteUpload() && delegated("project.uploadFiles", single.path, "Upload Files…"),
+    inWorkspace && single?.dir && liteUpload(true) && delegated("project.uploadFolder", single.path, "Upload Folder…"),
     inWorkspace &&
       canDownload() &&
       delegated(

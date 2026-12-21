@@ -47,6 +47,7 @@ import {
 } from "./operations";
 import { nameOf, parentOf } from "./paths";
 import { showFilePathPopup } from "./filePath";
+import { liteUpload, transfer } from "./liteTransfer";
 import { canDownload, downloadTo } from "./download";
 import { showNewPopup, showQuickPreview, treeHandle } from "./ProjectView";
 import { lastFileRefactoring, undoFileRefactoring } from "./fileRefactor";
@@ -584,6 +585,32 @@ export function registerProjectActions(): () => void {
       keywords: ["show in explorer", "open in finder"],
       run: ({ arg }) => revealInFinder(nodesFrom(contextTarget(arg))),
     },
+    ...(import.meta.env.MODE === "lite"
+      ? ([
+          {
+            id: "project.uploadFiles",
+            title: "Upload Files…",
+            category: "Project View",
+            when: OPEN,
+            enabled: () => liteUpload(false),
+            run: ({ arg }) => {
+              const target = typeof arg === "string" ? arg : nodesFrom(contextTarget(arg)).find((n) => n.dir)?.path;
+              if (target) return transfer([target], "Files");
+            },
+          },
+          {
+            id: "project.uploadFolder",
+            title: "Upload Folder…",
+            category: "Project View",
+            when: OPEN,
+            enabled: () => liteUpload(true),
+            run: ({ arg }) => {
+              const target = typeof arg === "string" ? arg : nodesFrom(contextTarget(arg)).find((n) => n.dir)?.path;
+              if (target) return transfer([target], "Folder");
+            },
+          },
+        ] satisfies Action[])
+      : []),
     {
       id: "project.downloadTo",
       title: "Download to…",

@@ -1,4 +1,5 @@
 /** Download to… in a remote project: copies the selected remote files and folders to this machine. */
+import { liteDownload, transfer } from "./liteTransfer";
 import { Channel } from "@tauri-apps/api/core";
 import type { DownloadProgress } from "@/bindings";
 import { open } from "@/platform/dialog";
@@ -11,13 +12,14 @@ import { upsertTask } from "@/workbench/tasks";
 import { isInside, nameOf } from "./paths";
 
 /** Whether this window's project files live on another machine, so they can be downloaded. */
-export const canDownload = () => isRemoteWindow();
+export const canDownload = () => (import.meta.env.MODE === "lite" ? liteDownload() : isRemoteWindow());
 
 /** Asks for a local folder and downloads `paths` into it, each under its own name. */
 export async function downloadTo(paths: readonly string[]) {
   // A selected folder brings its selected children along; downloading them again would duplicate them.
   const tops = paths.filter((p, i) => paths.indexOf(p) === i && !paths.some((q) => isInside(p, q)));
   if (!tops.length || !canDownload()) return;
+  if (import.meta.env.MODE === "lite") return transfer(tops, "download");
   const folder = await open({ directory: true, multiple: false, title: tx("Download to") });
   if (typeof folder !== "string") return;
   const request = nextRequestId();
