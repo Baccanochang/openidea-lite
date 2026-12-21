@@ -1,8 +1,20 @@
 import { expect, it } from "vitest";
 import { getAction } from "@/platform/actions";
 import { useFormFactor } from "@/platform/formFactor";
-import { useSettingsPages } from "@/workbench/contributions";
+import { useContributions, useSettingsPages } from "@/workbench/contributions";
 import { activatePhoneFeatures } from "./index";
+
+it("registers Project on the left before the desktop client renders its tool windows", () => {
+  const previous = useFormFactor.getState();
+  useFormFactor.setState({ formFactor: "desktop", touch: false });
+  const phone = activatePhoneFeatures();
+  try {
+    expect(useContributions.getState().toolWindows.get("project")?.anchor).toBe("left");
+  } finally {
+    phone.dispose();
+    useFormFactor.setState(previous);
+  }
+});
 
 it("registers phone settings before More without starting their tool windows or background services", () => {
   const previous = useFormFactor.getState();

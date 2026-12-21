@@ -441,6 +441,27 @@ function freezeInput(): () => void {
 async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
   if (closing) return false;
   closing = true;
+  if (import.meta.env.VITE_OPENIDEA_PHONE) {
+    // Lite owns one client window. The host keeps its project and processes.
+    try {
+      const project = useProject.getState().project;
+      return await decideClose(
+        {
+          quitting: false,
+          windows: 1,
+          confirmExit: false,
+          confirmTerminate: false,
+          processes: [],
+          ownDocumentsOnly: true,
+          dirty: ownDirtyDocumentIds().size,
+          project: project?.displayName || project?.name || null,
+        },
+        deps,
+      );
+    } finally {
+      closing = false;
+    }
+  }
   let forgot = false;
   let quitting = false;
   let promptHeld = false;

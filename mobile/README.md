@@ -23,6 +23,18 @@ Cold launch loads cached workspaces without opening a project session. Each open
 
 Pairing suggests an editable name based on the phone's persistent public endpoint ID. **Delete** queues a self-unpair for that specific P2P pairing in the same write that removes it from the picker. A pending request retries without starting a workbench session, including after restart. The host checks the authenticated endpoint and pairing ID, not the display name. Direct server grants and SSH keys aren't revoked by deleting a desktop connection on the phone.
 
+## OpenIDEA Lite for Windows
+
+Lite runs this client in a Windows WebView2 window. It keeps its connections separate from the full desktop IDE. Use **Pair Mobile Device…** on the host desktop, copy the pairing code and paste it into **Add Connection** in Lite. Camera scanning and phone-backed SSH key storage are unavailable on Windows.
+
+With the [Windows development prerequisites](../docs/en/contribute/setup.mdx) installed, run `pnpm install` from the repository root. Then use one of these commands from the same directory.
+
+| Command             | Result                                                                         |
+| ------------------- | ------------------------------------------------------------------------------ |
+| `pnpm dev:lite`     | Launch Lite with the Vite development server                                   |
+| `pnpm build:lite`   | Build `target/release/openidea-mobile.exe`                                     |
+| `pnpm package:lite` | Build the executable and an NSIS installer under `target/release/bundle/nsis/` |
+
 ## Android
 
 Install the Android SDK (including the platform matching `mobile/gen/android/app/build.gradle.kts`), NDK, an Android emulator or a connected phone, and a compatible JDK. Set `ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME`, and put the SDK's `platform-tools` on PATH.

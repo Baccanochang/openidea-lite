@@ -87,6 +87,7 @@ afterEach(() => {
   useProject.setState(initialProject, true);
   usePlatform.setState(initialPlatform, true);
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
 
@@ -102,6 +103,22 @@ async function close(general: Record<string, unknown>, lightEdit = false, welcom
   await native.close!({ preventDefault });
   return preventDefault;
 }
+
+it("keeps Lite open when the user cancels the unsaved changes prompt", async () => {
+  vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+  vi.mocked(services.maybeEditorService).mockReturnValue({ dirtyDocumentIds: () => [1] } as never);
+  const prevent = await close({});
+  expect(deps.ask).toHaveBeenCalledOnce();
+  expect(prevent).toHaveBeenCalledOnce();
+});
+
+it("closes Lite without calling desktop-only commands or closing the host project", async () => {
+  vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+  const prevent = await close({});
+  expect(ipc.commands.windowCloseContext).not.toHaveBeenCalled();
+  expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+  expect(prevent).not.toHaveBeenCalled();
+});
 
 describe("Save All leaves a named document dirty", () => {
   async function editReadOnlyFile() {

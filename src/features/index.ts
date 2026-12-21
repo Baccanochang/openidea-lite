@@ -4,6 +4,7 @@
  * a disposer. The editor provides the editor service; app must install its launch
  * barrier before welcome can restore a remembered project.
  */
+import { useFormFactor } from "@/platform/formFactor";
 import { activate as mcp } from "./mcp";
 import { activate as projectTrust } from "./project-trust";
 import { activate as editor } from "@/editor/core";
@@ -203,6 +204,8 @@ const TOOL_WINDOW_FEATURE: Readonly<Record<string, string>> = {
  */
 export function activatePhoneFeatures(): { dispose: () => void; start: (toolWindow?: string) => void } {
   const started = new Set(PHONE_STARTUP);
+  // Only MobileShell starts deferred tools from the phone's navigation bar.
+  if (useFormFactor.getState().formFactor !== "phone") started.add("project-tree");
   const disposers = [
     activateAll(
       "feature",
