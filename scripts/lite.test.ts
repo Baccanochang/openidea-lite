@@ -7,6 +7,11 @@ const mobile = resolve(import.meta.dirname, "../mobile");
 
 it("keeps the Lite pairing profile and release version independent of the other clients", () => {
   const config = JSON.parse(readFileSync(resolve(mobile, "tauri.windows.conf.json"), "utf8"));
+  expect(config.build.beforeDevCommand).toContain("--mode lite");
+  expect(config.build.beforeBuildCommand).toContain("--mode lite");
+  const base = JSON.parse(readFileSync(resolve(mobile, "tauri.conf.json"), "utf8"));
+  expect(base.build.beforeDevCommand).not.toContain("--mode lite");
+  expect(base.build.beforeBuildCommand).not.toContain("--mode lite");
   expect(config.identifier).toBe("ai.l0ng.openidea.lite");
   expect(config.version).toMatch(/^\d+\.\d+\.\d+(-[\w.-]+)?$/);
 });

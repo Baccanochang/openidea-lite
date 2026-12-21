@@ -6,6 +6,7 @@ import { bundledFonts, useSystemFontStore } from "@/platform/systemFonts";
 import {
   allowHost,
   closeOnDesktop,
+  detachPhoneRoute,
   phoneDisconnect,
   phoneServes,
   releaseChannels,
@@ -408,4 +409,91 @@ it("coalesces concurrent read-only RPCs without caching them", async () => {
   expect(await route("languages")).toEqual([{ id: "rust" }]);
   expect(await route("languages")).toEqual([{ id: "rust" }]);
   expect(sent("languages")).toBe(2);
+});
+
+it("checks a staged target independently of the foreground desktop", async () => {
+  connect();
+  const target = {
+    id: "other",
+    host: false,
+    desktop: "Other",
+    connection: 7,
+    transport: "iroh" as const,
+    home: "/",
+    os: "linux",
+    commands: [],
+  };
+  await expect(reopenOnPhone(target, "/app")).rejects.toMatchObject({ kind: "unavailable" });
+  await expect(closeOnDesktop("/app", target)).rejects.toMatchObject({ kind: "unavailable" });
+  expect(backend.invoke).not.toHaveBeenCalled();
+  expect(phoneServes("open_project")).toBe(true);
+});
+
+it("rejects old routes after switching views on one connection", async () => {
+  const first = connect();
+  routeToDesktop({
+    id: "test",
+    desktop: "test",
+    host: false,
+    connection: 1,
+    view: 2,
+    transport: "iroh",
+    os: "linux",
+    home: "/",
+    commands: ["open_project"],
+  });
+  await expect(first("open_project", { path: "/stale" })).rejects.toMatchObject({ kind: "cancelled" });
+  expect(backend.invoke).not.toHaveBeenCalled();
+});
+
+it("detaches only the lost view and rejects pending responses after reconnection", async () => {
+  const session = {
+    id: "test",
+    desktop: "test",
+    host: false,
+    connection: 1,
+    view: 3,
+    transport: "iroh" as const,
+    os: "linux",
+    home: "/",
+    commands: ["doc_save"],
+  };
+  routeToDesktop(session);
+  const route = backend.install.mock.lastCall![0];
+  let finish!: (reply: string) => void;
+  backend.invoke.mockReturnValueOnce(
+    new Promise<string>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const pending = route("doc_save");
+  detachPhoneRoute(session);
+  expect(route("plugin:window|destroy")).toBeNull();
+  await expect(route("doc_save")).rejects.toMatchObject({ kind: "unavailable" });
+  routeToDesktop({ ...session, connection: 2, commands: ["open_project"] });
+  detachPhoneRoute(session);
+  finish("true");
+  await expect(pending).rejects.toMatchObject({ kind: "cancelled" });
+  expect(phoneServes("doc_save")).toBe(false);
+  expect(phoneServes("open_project")).toBe(true);
+  expect(backend.invoke).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])("uses keepOpen only on older paired hosts (retain command: %s)", async (retain) => {
+  await reopenOnPhone(
+    {
+      id: "target",
+      desktop: "test",
+      host: false,
+      connection: 5,
+      transport: "iroh",
+      os: "linux",
+      home: "/",
+      commands: ["mobile_close_project", "open_project", ...(retain ? ["mobile_retain_project"] : [])],
+    },
+    "/app",
+  );
+  expect(JSON.parse(backend.invoke.mock.lastCall![1].args)).toEqual(
+    retain ? { path: "/app" } : { path: "/app", keepOpen: true },
+  );
 });

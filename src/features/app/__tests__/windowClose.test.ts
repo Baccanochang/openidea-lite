@@ -1022,3 +1022,23 @@ describe("Don't Save on a project another window keeps", () => {
     expect(release).not.toHaveBeenCalled();
   });
 });
+
+it("keeps Lite open on save failure and ignores a second close while saving", async () => {
+  vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+  vi.mocked(services.maybeEditorService).mockReturnValue({ dirtyDocumentIds: () => [1] } as never);
+  vi.mocked(deps.ask).mockResolvedValue({ button: "save", checked: false });
+  let fail!: (error: Error) => void;
+  const save = new Promise<void>((_, reject) => {
+    fail = reject;
+  });
+  vi.mocked(deps.saveAll).mockReturnValue(save);
+  const first = close({});
+  await vi.waitFor(() => expect(deps.saveAll).toHaveBeenCalledOnce());
+  const preventDefault = vi.fn();
+  await native.close!({ preventDefault });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  fail(new Error("offline"));
+  expect(await first).toHaveBeenCalledOnce();
+  expect(deps.onSaveFailed).toHaveBeenCalledOnce();
+  expect(deps.ask).toHaveBeenCalledOnce();
+});

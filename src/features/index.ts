@@ -202,10 +202,18 @@ const TOOL_WINDOW_FEATURE: Readonly<Record<string, string>> = {
  * The phone's features: the fixed pages' now. `start(toolWindow)` starts the feature of that
  * tool window, or every other one when it is not known (More lists them all).
  */
-export function activatePhoneFeatures(): { dispose: () => void; start: (toolWindow?: string) => void } {
+export function activatePhoneFeatures() {
+  return activateClientFeatures(useFormFactor.getState().formFactor !== "phone");
+}
+
+export function activateLiteFeatures() {
+  return activateClientFeatures(true);
+}
+
+function activateClientFeatures(withProjectTree: boolean) {
   const started = new Set(PHONE_STARTUP);
   // Only MobileShell starts deferred tools from the phone's navigation bar.
-  if (useFormFactor.getState().formFactor !== "phone") started.add("project-tree");
+  if (withProjectTree) started.add("project-tree");
   const disposers = [
     activateAll(
       "feature",
@@ -219,7 +227,7 @@ export function activatePhoneFeatures(): { dispose: () => void; start: (toolWind
   };
   return {
     dispose: () => disposers.reverse().forEach((d) => d()),
-    start: (toolWindow) => {
+    start: (toolWindow?: string) => {
       const feature = toolWindow && TOOL_WINDOW_FEATURE[toolWindow];
       startOnly(feature ? (name) => name === feature : () => true);
     },

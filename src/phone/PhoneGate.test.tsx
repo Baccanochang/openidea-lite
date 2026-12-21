@@ -9,6 +9,7 @@ import { PhoneRecoveryBanner } from "./PhoneRecoveryBanner";
 import { PhoneGate } from "./PhoneGate";
 import {
   allowHost,
+  detachPhoneRoute,
   phoneConnect,
   phoneDisconnect,
   phoneForget,
@@ -33,6 +34,7 @@ vi.mock("@tauri-apps/api/event", async (original) => ({
 vi.mock("./route", async (original) => ({
   ...(await original<typeof import("./route")>()),
   allowHost: vi.fn(),
+  detachPhoneRoute: vi.fn(),
   phoneStatus: vi.fn(),
   phoneDisconnect: vi.fn(),
   phoneConnect: vi.fn(),
@@ -410,6 +412,7 @@ it.each(["offline", "disconnected", "resume", "host"])(
     expect(sessionStorage.getItem("openidea.phone.project")).toBe("/work/app");
     // Losing only the remote behind a desktop keeps the phone's link to that desktop.
     expect(phoneDisconnect).toHaveBeenCalledTimes(loss === "host" ? 0 : 1);
+    expect(detachPhoneRoute).toHaveBeenCalledTimes(loss === "host" ? 1 : 0);
     expect(open).toHaveBeenCalledTimes(2);
     expect(phoneConnect).toHaveBeenCalledTimes(2);
     expect(reopenOnPhone).toHaveBeenLastCalledWith(expect.objectContaining({ host: loss === "host" }), "/work/app");

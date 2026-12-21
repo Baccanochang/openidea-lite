@@ -3,6 +3,10 @@
   "productName": "OpenIDEA Lite",
   "version": "0.1.62",
   "identifier": "ai.l0ng.openidea.lite",
+  "build": {
+    "beforeDevCommand": "pnpm dev:phone --mode lite",
+    "beforeBuildCommand": "pnpm build:phone --mode lite"
+  },
   "app": {
     "windows": [{ "label": "main", "title": "OpenIDEA Lite", "width": 1100, "height": 760 }]
   }

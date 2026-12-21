@@ -5752,6 +5752,7 @@
   "Server URL:": "Server URL:",
   "Server and container publish profiles are not listed.": "Server and container publish profiles are not listed.",
   "Server default": "Server default",
+  "The connected host does not support this project operation.": "The connected host does not support this project operation.",
   "Server disconnected": "Server disconnected",
   "Server exited with code {exitCode}": "Server exited with code {exitCode}",
   "Server libraries": "Server libraries",

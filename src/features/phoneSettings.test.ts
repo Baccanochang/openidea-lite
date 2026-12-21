@@ -2,12 +2,13 @@ import { expect, it } from "vitest";
 import { getAction } from "@/platform/actions";
 import { useFormFactor } from "@/platform/formFactor";
 import { useContributions, useSettingsPages } from "@/workbench/contributions";
-import { activatePhoneFeatures } from "./index";
+import { activateLiteFeatures, activatePhoneFeatures } from "./index";
 
 it("registers Project on the left before the desktop client renders its tool windows", () => {
   const previous = useFormFactor.getState();
+  useFormFactor.setState({ formFactor: "phone", touch: true });
+  const phone = activateLiteFeatures();
   useFormFactor.setState({ formFactor: "desktop", touch: false });
-  const phone = activatePhoneFeatures();
   try {
     expect(useContributions.getState().toolWindows.get("project")?.anchor).toBe("left");
   } finally {

@@ -1,6 +1,7 @@
 import { useProject } from "@/platform/project";
 import { lastPhoneProject } from "./project";
 import {
+  detachPhoneRoute,
   phoneConnect,
   phoneDisconnect,
   reopenOnPhone,
@@ -41,7 +42,8 @@ export function recoverPhone(
     attempt?.abort();
     attempt = undefined;
     for (const p of phoneParticipants) p.pause?.();
-    if (!viewOnly) void phoneDisconnect(reconnecting);
+    if (viewOnly) detachPhoneRoute(reconnecting);
+    else void phoneDisconnect(reconnecting);
   }
   function stop() {
     if (stopped) return;

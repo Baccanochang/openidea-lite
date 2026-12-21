@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useContext } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import * as messages from "@/workbench/messages";
 import { executeAction } from "@/platform/actions";
 import { usePairedHost } from "@/platform/hostCommands";
 import { provideLeaveProjectGuard, useProject } from "@/platform/project";
@@ -19,7 +20,7 @@ import {
   withHosts,
 } from "./catalog";
 import { lastPhoneProject } from "./project";
-import { invokeOn, phoneConnect, phoneStatus, reopenOnPhone, type PhoneSession } from "./route";
+import { closeOnDesktop, invokeOn, phoneConnect, phoneStatus, reopenOnPhone, type PhoneSession } from "./route";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { PhoneControls } from "@/workbench/mobile/store";
 import { useApplyTheme } from "@/workbench/theme";
@@ -29,6 +30,7 @@ vi.mock("../windowBoot", () => ({ mountWindowRoot: vi.fn() }));
 vi.mock("../workbenchBoot", () => ({ initializeWorkbenchWindow: vi.fn(async () => Workbench) }));
 vi.mock("./route", async (original) => ({
   ...(await original<typeof import("./route")>()),
+  closeOnDesktop: vi.fn(),
   phoneStatus: vi.fn(),
   phoneConnect: vi.fn(),
   reopenOnPhone: vi.fn(),
@@ -78,12 +80,15 @@ afterEach(() => {
   usePairedHost.setState(null, true);
 });
 
-async function launch() {
+async function launch(extra: string[] = []) {
   const catalog = rememberOpen(emptyCatalog(), projectAt(studio, path));
   catalog.entries.push(projectAt(orbit, path));
   saveCatalog(catalog);
   vi.mocked(phoneStatus).mockResolvedValue({ desktops: [studio], hosts: [orbit], connected: false });
-  vi.mocked(phoneConnect).mockImplementation(async (id) => session(id));
+  vi.mocked(phoneConnect).mockImplementation(async (id) => ({
+    ...session(id),
+    commands: [...session(id).commands, ...extra],
+  }));
   vi.mocked(reopenOnPhone).mockResolvedValue(data);
   vi.mocked(invokeOn).mockImplementation((_session, cmd) =>
     cmd === "recent_projects"
@@ -335,4 +340,28 @@ it("supports quick switching to the previous project via the workbench pill cont
   expect(quickMenu).toBeVisible();
   fireEvent.click(screen.getByRole("menuitem", { name: "Switch to app" }));
   await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("one"));
+});
+
+it("keeps the old workspace and draft when retention fails", async () => {
+  const draft = await launch();
+  const target = session("two");
+  vi.mocked(phoneConnect).mockResolvedValue({ ...target, commands: [...target.commands, "mobile_retain_project"] });
+  vi.mocked(invokeOn).mockImplementation(async (_, cmd) => {
+    if (cmd === "mobile_retain_project") throw new Error("Retention failed");
+    return cmd === "recent_projects" ? [] : data;
+  });
+  await switchToOrbit();
+  await screen.findByText("Retention failed");
+  expect(useActiveWorkspace.getState().current?.hostId).toBe("one");
+  expect(draft).toHaveValue("Not sent");
+});
+
+it("confirms a concurrent explicit desktop close only once", async () => {
+  await launch(["mobile_close_project"]);
+  const ask = vi.spyOn(messages, "ask").mockResolvedValue({ button: "close", checked: false });
+  await act(async () => {
+    await Promise.all([executeAction("phone.closeProject"), executeAction("phone.closeProject")]);
+  });
+  expect(ask).toHaveBeenCalledOnce();
+  expect(closeOnDesktop).toHaveBeenCalledExactlyOnceWith(path, expect.objectContaining({ id: "one" }));
 });

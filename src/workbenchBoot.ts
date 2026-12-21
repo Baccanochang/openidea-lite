@@ -1,4 +1,4 @@
-import { activateFeatures, activatePhoneFeatures } from "./features";
+import { activateFeatures, activateLiteFeatures, activatePhoneFeatures } from "./features";
 import { setLocale } from "./platform/i18n";
 import { isTauri } from "./platform/ipc";
 import { installKeyboardDispatcher } from "./platform/keymap";
@@ -33,8 +33,10 @@ export async function initializeWorkbenchWindow(options: { phone?: boolean } = {
   }
   // Order matters: features (e.g. the terminal) install capture-phase key handlers
   // that must run before the global dispatcher.
-  if (options.phone) setDeferredFeatures(activatePhoneFeatures().start);
-  else activateFeatures();
+  if (options.phone) {
+    const client = import.meta.env.MODE === "lite" ? activateLiteFeatures() : activatePhoneFeatures();
+    setDeferredFeatures(client.start);
+  } else activateFeatures();
   installKeyboardDispatcher();
   markStartup("features");
   return Workbench;

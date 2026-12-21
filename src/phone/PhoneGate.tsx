@@ -426,11 +426,28 @@ export function PhoneGate({
     forgetPhoneProject();
     detachPhoneRoute();
   };
+  const closing = useRef(false);
   const close = async (workspace: Workspace, session: PhoneSession) => {
+    if (closing.current) return;
+    closing.current = true;
+    try {
+      await confirmAndClose(workspace, session);
+    } finally {
+      closing.current = false;
+    }
+  };
+
+  async function confirmAndClose(workspace: Workspace, session: PhoneSession) {
     const active = windows.current;
     const live = windows.live.get(workspace.key);
     const view = live && sameRoute(live.workspace, workspace) ? live : undefined;
     const isCurrent = !!view && active === view;
+    const generation = attempt.current;
+    const stillCurrent = () =>
+      generation === attempt.current &&
+      windows.current === active &&
+      windows.live.get(workspace.key) === live &&
+      !usePhoneRecovery.getState().current;
     const desktop = session.commands.includes("mobile_close_project");
     const name = workspace.name;
     const result = await ask({
@@ -444,14 +461,16 @@ export function PhoneGate({
         : tx("Close this phone’s project view? Work may stop if this is the last view."),
       buttons: [{ id: "close", label: tx("Close Project"), primary: true }],
     });
-    if (result.button !== "close" || windows.current !== active) return;
+    if (result.button !== "close" || !stillCurrent()) return;
     if (isCurrent) setPicker(false);
     try {
       if (isCurrent && !(await confirmLeaveProject(false, desktop))) return;
-      if (windows.current !== active) return;
+      if (!stillCurrent()) return;
       if (desktop) await closeOnDesktop(workspace.path, session);
+      if (!stillCurrent()) return;
       if (view) {
         await detachView(view.session);
+        if (!stillCurrent()) return;
         windows.remove(view);
         if (isCurrent) clearCurrent();
       }
@@ -469,7 +488,7 @@ export function PhoneGate({
       maybeEditorService()?.cancelClose?.();
       await showError(tx("Close Project"), phoneError(e));
     }
-  };
+  }
   const closeWorkspace = async (workspace: Workspace) => {
     const live = windows.live.get(workspace.key);
     let session =

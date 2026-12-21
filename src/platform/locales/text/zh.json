@@ -10785,6 +10785,7 @@
   "Server and container publish profiles are not listed.": "未列出服务器和容器发布配置文件。",
   "Server default": "服务器默认值",
   "Server default, e.g. UTC or Europe/Berlin": "服务器默认值，例如 UTC 或 Europe/Berlin",
+  "The connected host does not support this project operation.": "当前主机不支持此项目操作。",
   "Server disconnected": "服务器已断开连接",
   "Server exited with code {exitCode}": "服务器已退出，退出代码为 {exitCode}",
   "Server libraries": "服务器库",

@@ -73,7 +73,8 @@ async function trackClose(request: Promise<unknown>) {
   }
 }
 
-export function detachPhoneRoute() {
+export function detachPhoneRoute(session: PhoneSession | null = foreground) {
+  if (session !== foreground) return;
   foreground = null;
   served.clear();
   usePairedHost.setState(null, true);
@@ -104,6 +105,16 @@ export async function invokeOn<T>(
   args?: InvokeArgs,
   options?: InvokeOptions,
 ): Promise<T> {
+  if (
+    (cmd === "open_project" || cmd === "mobile_close_project" || cmd === "mobile_retain_project") &&
+    !session.commands.includes(cmd)
+  ) {
+    throw {
+      kind: "unavailable",
+      message: tx("The connected host does not support this project operation."),
+      data: null,
+    };
+  }
   if (!isPairedDesktop(session)) {
     const path = cmd === "open_project" && args && "path" in args ? args.path : undefined;
     if (cmd === "mobile_host_allow" || (typeof path === "string" && parseRemoteLocation(path))) {
@@ -174,6 +185,8 @@ export function routeToDesktop(session: PhoneSession) {
   };
   const route: InvokeRoute = (cmd, args, invokeOptions) => {
     if (runsOnPhone(cmd)) return null;
+    if (foreground && foreground !== session)
+      return Promise.reject({ kind: "cancelled", message: tx("Server disconnected"), data: null });
     if (!served.has(cmd)) {
       return Promise.reject({ kind: "unavailable", message: tx`${cmd} is not available on the phone`, data: null });
     }

@@ -12,7 +12,7 @@
     "build:lite": "cd mobile && tauri build --no-bundle",
     "package:lite": "cd mobile && tauri build --bundles nsis",
     "test:lite": "vitest run scripts/lite.test.ts src/phone/ src/features/phoneSettings.test.ts src/features/app/__tests__/windowClose.test.ts",
-    "verify:lite": "pnpm typecheck && pnpm test:lite && pnpm build:phone",
+    "verify:lite": "pnpm typecheck && pnpm test:lite && pnpm build:phone --mode lite",
     "build": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit && vite build && node scripts/check-webkit.ts",
     "build:phone": "vite build --config vite.phone.config.ts --outDir dist-phone",
     "preview": "vite preview",
