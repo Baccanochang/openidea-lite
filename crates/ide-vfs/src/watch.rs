@@ -187,6 +187,11 @@ impl Watcher {
         self.rules.repo_root()
     }
 
+    /// Shared ignore rules for the watched root (kept current by watcher events).
+    pub fn ignore_rules(&self) -> Arc<GitignoreStack> {
+        self.rules.clone()
+    }
+
     /// [`crate::read_dir`] reusing this watcher's ignore rules for directories below its root.
     /// They are invalidated by the watcher's own events, so expanding folder after folder does not
     /// look for `.git` and re-read every `.gitignore` up to the repository root each time.
@@ -2233,6 +2238,12 @@ mod tests {
             )
             .unwrap()
         };
+        // FSEvents can report the folders created just before the watch started; a file created
+        // now is reported after them.
+        let started = root.join("started.txt");
+        std::fs::write(&started, "").unwrap();
+        assert!(wait_for(&batches, |b| all_paths(b).contains(&started)), "{:?}", batches.lock());
+        batches.lock().clear();
         // The OS drops the events of `src` (and the watches below it): nothing reports the changes.
         let state = watcher_state(&watcher);
         state.unwatch_tree(&root.join("src"));

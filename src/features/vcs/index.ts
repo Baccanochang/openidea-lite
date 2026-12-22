@@ -5,6 +5,7 @@
  */
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { installInclusionSync } from "./inclusionSync";
+import { installReview } from "./reviewStore";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
@@ -15,6 +16,7 @@ import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
 import {
   notifications,
+  onMergeResolved,
   provideChangesViewSelection,
   registerEditorKind,
   registerMenuGroup,
@@ -55,7 +57,7 @@ import {
   useBranchesPopup,
 } from "./BranchWidget";
 import { SyncCommitsPopupHost } from "./SyncCommitsPopup";
-import { clearUnstashConflictNotices, showConflictsDialog } from "./conflictsUi";
+import { clearUnstashConflictNotices, mergeResolved, showConflictsDialog } from "./conflictsUi";
 import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
@@ -68,6 +70,7 @@ import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareDat
 import { SELECTION_HISTORY_KIND, type SelectionHistoryData } from "./selectionHistoryKind";
 import { registerLocalHistoryActions } from "./localHistoryActions";
 import { MERGE_KIND, type MergeData } from "./mergeKind";
+import { installMergeTabSync } from "./mergeSync";
 import { registerMergeActions } from "./mergeActions";
 import { baseName, stripSlash } from "./model";
 import { installCommitChecks } from "./commitChecks";
@@ -80,6 +83,7 @@ import { registerWorktreeIncludeEditor } from "./worktreeInclude";
 import { activate as activateConflictMarkers } from "./conflictMarkers";
 import { MergeRebaseWidget } from "./MergeRebaseWidget";
 import { installFileConfirmations } from "./confirmations";
+import { installIgnoredAdditions } from "./ignoredAdditions";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
 import { installSvnToolWindow } from "./svnWorkingCopies";
@@ -225,6 +229,7 @@ function registerGitContributions(): () => void {
     registerHistoryActions(),
     registerLogPaneActions(),
     trackTitleItem(),
+    installReview(),
     trackMergeRebaseItem(),
     installHunkPopup(),
     installCloneHandoff(),
@@ -419,7 +424,9 @@ export function activate(): () => void {
     installSubmoduleNotice(),
     installUnavailableReposNotice(),
     clearUnstashConflictNotices,
+    onMergeResolved((path) => void mergeResolved(path)),
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
+    installMergeTabSync(),
     installRootSync(),
     installGitLog(),
     installSvnToolWindow(),
@@ -448,6 +455,7 @@ export function activate(): () => void {
         .map(stripSlash);
     }),
     installFileConfirmations(),
+    installIgnoredAdditions(),
     installDiffEditorHost(),
     auxiliaryWindow() === null ? installInclusionSync(null) : () => {},
     // Settings › Git › Sign-off commit: the default of Commit Options › Sign-off Commit.
@@ -477,6 +485,15 @@ export function activate(): () => void {
       },
       icon: () => "file",
       restorable: true,
+    }),
+    registerEditorKind({
+      kind: "git-review-changes",
+      keepAlive: true,
+      singleton: true,
+      restorable: true,
+      component: lazyComponent(() => import("./ReviewChanges").then((m) => m.ReviewChanges)),
+      title: () => tx("Review Changes"),
+      icon: () => "diff",
     }),
     registerEditorKind({
       kind: "git-log",

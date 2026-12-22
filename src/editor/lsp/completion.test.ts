@@ -18,6 +18,8 @@ import {
 import {
   applyLspCompletion,
   callParens,
+  changesSince,
+  recentChanges,
   offersPaths,
   commitsLookup,
   completionExtension,
@@ -873,6 +875,46 @@ describe("applying completions", () => {
     );
     apply(view, c, 2);
     expect(view.state.doc.toString()).toBe("x.create()");
+  });
+
+  // An auto-import from the previous item lands above while this item's list is open.
+  it.each([false, true])(
+    "keeps the typed text when an import was added above since the request (snippet: %s)",
+    (isSnippet) => {
+      const { view, req } = setup("let a: MyAlias;\nlet b: Rec|", "", [recentChanges]);
+      const header = 'import { MyAlias } from "./a";\n\n';
+      view.dispatch({ changes: { from: 0, insert: header } });
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "o" },
+        selection: { anchor: view.state.doc.length + 1 },
+      });
+      const start = "let b: ".length;
+      const c = makeCompletion(
+        item({
+          label: "Record",
+          kind: "interface",
+          insertText: "Record",
+          isSnippet,
+          replaceRange: { start: { line: 1, col: start }, end: { line: 1, col: start + 3 } },
+        }),
+        req,
+      );
+      const head = view.state.selection.main.head;
+      applyLspCompletion(view, c, head - 4, head, "insert");
+      expect(view.state.doc.toString()).toBe(`${header}let a: MyAlias;\nlet b: Record`);
+      expect(view.state.selection.main.head).toBe(view.state.doc.length);
+    },
+  );
+
+  it("maps an item through edits made since its request", () => {
+    const state = EditorState.create({ doc: "ab", extensions: [recentChanges] });
+    const start = state.doc;
+    const next = state
+      .update({ changes: { from: 0, insert: "x" } })
+      .state.update({ changes: { from: 3, insert: "y" } }).state;
+    expect(changesSince(next, start)?.mapPos(2, 1)).toBe(4);
+    expect(changesSince(next, next.doc)?.empty).toBe(true);
+    expect(changesSince(next, EditorState.create({ doc: "ab" }).doc)).toBeNull();
   });
 
   for (const mode of ["insert", "replace"] as const) {
@@ -1747,6 +1789,60 @@ describe("completionBackoff", () => {
     await vi.waitFor(() => expect(completionCalls).toBeGreaterThanOrEqual(3), { timeout: 2000 });
 
     view.destroy();
+  });
+});
+
+describe("incomplete completion lists", () => {
+  afterEach(() => {
+    setInvokeRoute(null);
+    clearBackoffs();
+  });
+
+  it("keeps filtering a list the server marked incomplete while typing on, then swaps in the server's newer answer", async () => {
+    const answers: { col: number; resolve: (list: unknown) => void }[] = [];
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        const { col } = (args as { pos: { col: number } }).pos;
+        return new Promise((resolve) => answers.push({ col, resolve }));
+      }
+      return Promise.resolve(null);
+    });
+    const list = (...labels: string[]) => ({
+      isIncomplete: true,
+      items: labels.map((label) => item({ label, insertText: label, kind: "function" })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "",
+        extensions: [
+          lspDoc.of({ doc: 902, path: "/p/App.kt", language: "kotlin", uiMode: "Kotlin", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const type = (text: string) => {
+      const at = view.state.selection.main.head;
+      view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + 1 }, userEvent: "input.type" });
+    };
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      type("m");
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      // The server is slower than the typist: its answer for `m` arrives after `mut`.
+      type("u");
+      type("t");
+      answers[0]!.resolve(list("mutableListOf", "mutableMapOf", "maxOf"));
+      await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableMapOf"]));
+      // Meanwhile the server is asked again for `mut`; its answer replaces the list on screen.
+      await vi.waitFor(() => expect(answers.at(-1)?.col).toBe(3));
+      answers.at(-1)!.resolve(list("mutableListOf", "mutableSetOf"));
+      await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableSetOf"]));
+      expect(view.state.doc.toString()).toBe("mut");
+    } finally {
+      view.destroy();
+    }
   });
 });
 
