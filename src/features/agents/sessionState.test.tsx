@@ -1907,6 +1907,55 @@ describe("a settled question or form record", () => {
 });
 
 describe("a pending AskUserQuestion", () => {
+  it("shows Lite choices in an undocked editor and submits the reviewed answer", async () => {
+    const { useActiveWorkspace } = await import("@/platform/phoneWorkspace");
+    const { usePairedHost } = await import("@/platform/hostCommands");
+    vi.stubEnv("MODE", "lite");
+    useActiveWorkspace.setState({
+      current: { key: "lite", hostName: "studio" } as import("@/platform/phoneWorkspace").Workspace,
+    });
+    usePairedHost.setState({ host: false, commands: ["agent_entries", "agent_respond"] }, true);
+    try {
+      backend.entries.set("A", [
+        {
+          type: "permission",
+          id: 71,
+          title: "Choose a color",
+          chosen: null,
+          options: [
+            { id: "submit", name: "Submit", kind: "allow_once" },
+            { id: "cancel", name: "Cancel", kind: "reject_once" },
+          ],
+          questions: [
+            {
+              header: "Color",
+              question: "Choose a color",
+              multiSelect: false,
+              options: ["Blue", "Red"].map((label) => ({ label, description: "", preview: null })),
+            },
+          ],
+        },
+      ]);
+      backend.answers = [];
+      useAgents.setState({
+        docked: null,
+        tasks: new Map([["A", { ...task("A"), status: "needsInput" }]]),
+        entries: new Map(backend.entries),
+      });
+      const view = render(<SessionEditor input={input("A")} />);
+      const choice = await screen.findByText("Blue");
+      expect(screen.queryByText("Open Agent Task")).toBeNull();
+      fireEvent.click(choice);
+      fireEvent.click(screen.getByText("Send Answer"));
+      await waitFor(() => expect(backend.answers).toHaveLength(1));
+      expect(backend.answers[0]).toEqual(["A", 71, expect.stringContaining("Blue")]);
+      view.unmount();
+    } finally {
+      vi.unstubAllEnvs();
+      usePairedHost.setState(null, true);
+      useActiveWorkspace.setState({ current: null });
+    }
+  });
   it("renders Markdown tables, inline code, and emphasis in pending question prompts", async () => {
     const prompt = [
       "Re-scanned `acme-api` for merged branches.",

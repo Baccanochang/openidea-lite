@@ -325,7 +325,9 @@ function ActivityBar({
   const tx = useTx();
   const phone = useContext(PhoneSession);
   const pending =
-    !phone && entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
+    !phone &&
+    import.meta.env.MODE !== "lite" &&
+    entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
   const plan = entries?.findLast((e): e is Extract<AgentEntry, { type: "plan" }> => e.type === "plan");
   const [drawer, setDrawer] = useState<"plan" | "edits" | "recorded" | null>(null);
   const done = plan?.items.filter((i) => i.status === "completed").length ?? 0;

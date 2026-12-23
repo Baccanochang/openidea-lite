@@ -136,7 +136,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const group = useAgents((s) => s.organize.groups.find((g) => g.id === s.homeGroup?.id));
   const remote = useRemote((s) => s.session !== null);
   const project = useProject((s) => s.project);
-  const phone = useActiveWorkspace((s) => docked && s.current);
+  const phone = useActiveWorkspace((s) => import.meta.env.MODE !== "lite" && docked && s.current);
   const [selected, setSelected] = useState(() =>
     defaultTaskProject(project, maybeEditorService()?.activePath() ?? null, draft.projectRoot),
   );

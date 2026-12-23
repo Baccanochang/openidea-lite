@@ -1,5 +1,6 @@
 import { gzipSync } from "node:zlib";
 import * as phoneRoute from "@/phone/route";
+import { usePairedHost } from "@/platform/hostCommands";
 import { useActiveWorkspace, type Workspace } from "@/platform/phoneWorkspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
@@ -205,6 +206,32 @@ describe("phone approval revalidation", () => {
   });
   afterEach(() => useActiveWorkspace.setState({ current: null, viewingTask: null }));
 
+  describe("Lite editor requests", () => {
+    beforeEach(() => {
+      vi.stubEnv("MODE", "lite");
+      usePairedHost.setState({ host: false, commands: ["agent_entries", "agent_respond"] }, true);
+      useActiveWorkspace.setState({ viewingTask: null });
+      useAgents.setState({ docked: null });
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      usePairedHost.setState(null, true);
+    });
+    it("reviews requests without a phone dock", async () => {
+      backend.entries.mockResolvedValue(ok([entry]));
+      expect((await reviewRequest(target, active)).state).toBe("ready");
+    });
+    it("rejects a reconnect during review", async () => {
+      const pending = deferred();
+      backend.entries.mockReturnValue(pending.promise);
+      const response = reviewRequest(target, active, submission);
+      expect(backend.entries).toHaveBeenCalled();
+      usePairedHost.setState({ host: false, commands: ["agent_entries", "agent_respond"] }, true);
+      pending.resolve(ok([entry]));
+      await response;
+      expect(backend.respond).not.toHaveBeenCalled();
+    });
+  });
   it("refuses a reused request id for a different command", async () => {
     backend.entries.mockResolvedValue(ok([{ ...entry, command: "pnpm run build" }]));
     expect((await reviewRequest(target, active, submission)).state).toBe("changed");

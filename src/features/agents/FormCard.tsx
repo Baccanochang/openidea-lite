@@ -115,7 +115,9 @@ export function UrlElicitationCard({
   task,
   entry,
   elicitation,
+  onReply,
 }: {
+  onReply?: SubmitDecision;
   task: RowTask;
   entry: PermissionEntry;
   elicitation: AgentUrlElicitation;
@@ -126,13 +128,13 @@ export function UrlElicitationCard({
   const send = (reply: string | null) => {
     if (busy) return;
     setBusy(true);
-    void respond(task.id, entry.id, reply).finally(() => setBusy(false));
+    void (onReply ? onReply(reply) : respond(task.id, entry.id, reply)).finally(() => setBusy(false));
   };
   const accept = () => {
     if (!openable || busy) return;
     setBusy(true);
     void openExternalUrl(elicitation.url)
-      .then(() => respond(task.id, entry.id, "accept"))
+      .then(() => (onReply ? onReply("accept") : respond(task.id, entry.id, "accept")))
       .catch(() => {})
       .finally(() => setBusy(false));
   };

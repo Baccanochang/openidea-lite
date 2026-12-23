@@ -1,3 +1,4 @@
+import { commandSession, usePairedHost } from "@/platform/hostCommands";
 import { usePhoneRecovery } from "@/phone/session";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { call, commands, isErrorKind } from "@/platform/ipc";
@@ -52,14 +53,19 @@ export async function reviewRequest(
 ): Promise<Review> {
   const { workspace, task, request, index } = target;
   let key = receiptKey(target);
+  const owner = commandSession();
   const original = useAgents.getState().tasks.get(task);
   const current = () =>
     active() &&
     useActiveWorkspace.getState().current?.key === workspace &&
-    useActiveWorkspace.getState().viewingTask === task &&
     !usePhoneRecovery.getState().current &&
     navigator.onLine !== false &&
-    useAgents.getState().docked === task;
+    (import.meta.env.MODE === "lite"
+      ? !!usePairedHost.getState() &&
+        owner === commandSession() &&
+        !!owner?.commands.includes("agent_entries") &&
+        owner.commands.includes(request.type === "permission" ? "agent_respond" : "agent_answer_question")
+      : useActiveWorkspace.getState().viewingTask === task && useAgents.getState().docked === task);
   const unavailable = (): Review => ({ state: unconfirmed(key) ? "waiting" : "offline" });
   const read = async (): Promise<Review> => {
     if (!current()) return unavailable();

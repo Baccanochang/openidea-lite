@@ -56,6 +56,7 @@ import {
   type FocusedSession,
 } from "./sessionFocus";
 import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { PhoneSession } from "./phoneTasks";
 import { CoordinatorLink, PhoneDecisions, PhoneHeader } from "./PhoneConversation";
 import { useSwarm } from "./swarm";
@@ -125,6 +126,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const shown = usePaneShown();
   const task = useAgents((s) => s.tasks.get(id));
   const phone = useContext(PhoneSession);
+  const lite = useActiveWorkspace((s) => (import.meta.env.MODE === "lite" ? s.current : null));
   const member = !!task?.swarm && task.swarm.member !== "coordinator";
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
   const { changes, commits, recorded } = useTaskChanges(id);
@@ -274,9 +276,10 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
           </div>
         ) : (
           <>
-            {phone ? (
+            {phone || lite ? (
               <PhoneDecisions
-                key={JSON.stringify([phone.target?.request?.type, phone.target?.request?.id])}
+                lite={phone ? null : lite}
+                key={JSON.stringify([lite?.key, phone?.target?.request?.type, phone?.target?.request?.id])}
                 task={task}
                 head={head}
                 entries={entries ?? null}

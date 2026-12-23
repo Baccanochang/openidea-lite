@@ -190,7 +190,7 @@ function EntryView({
   onOpenSubagent,
   onDiagramDrawn,
 }: EntryProps) {
-  const phone = useContext(PhoneSession);
+  const phone = useContext(PhoneSession) || import.meta.env.MODE === "lite";
   switch (entry.type) {
     case "user":
       return <UserMessage task={task} entry={entry} turn={turn} turnCount={turnCount} />;

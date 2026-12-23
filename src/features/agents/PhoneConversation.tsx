@@ -16,7 +16,7 @@ import { call, commands } from "@/platform/ipc";
 import { Button, fileIconName, Icon, T } from "@/ui";
 import { usePaneShown } from "@/workbench/contributions";
 import { RemoteKindTag } from "@/workbench/ProjectBadge";
-import { FormCard } from "./FormCard";
+import { FormCard, UrlElicitationCard } from "./FormCard";
 import { firstEntry } from "./historyPage";
 import { asksInCard, permissionResult } from "./permission";
 import { awaitingConfirmation, reviewRequest, type Review, type ReviewTarget } from "./phoneReply";
@@ -187,12 +187,22 @@ function networkChanged(update: () => void) {
 }
 
 interface DecisionProps extends Scope {
+  lite?: import("@/platform/phoneWorkspace").Workspace | null;
   entries: AgentEntry[] | null;
   changes: AgentChange[] | null;
   drafts: RefObject<Map<string, QuestionAnswer[]>>;
 }
 
 export function PhoneDecisions(props: DecisionProps) {
+  if (!props.lite) return <PhoneRequests {...props} />;
+  const { task, entries } = props;
+  if (!entries || task.status === "archived") return null;
+  const request = entries.find(isOpenRequest);
+  if (!request) return null;
+  const index = firstEntry(entries) + entries.indexOf(request);
+  return <RequestPanel key={JSON.stringify([task.id, request.type, request.id, index])} {...props} request={request} />;
+}
+function PhoneRequests(props: DecisionProps) {
   const { task, entries } = props;
   const { target } = useContext(PhoneSession)!;
   const requested = target?.request ?? entries?.find(isOpenRequest);
@@ -209,12 +219,15 @@ function RequestPanel({
   entries,
   changes,
   drafts,
+  lite,
   request,
 }: DecisionProps & {
   request: Request;
 }) {
   const tx = useTx();
-  const { workspace, select, returnTo } = useContext(PhoneSession)!;
+  const phone = useContext(PhoneSession);
+  const workspace = lite ?? phone!.workspace;
+  const returnTo = phone?.returnTo;
   const { host, cwd, branch, remote } = execution(task, useSwarm(task.swarm?.swarmId), workspace, head);
   const cleared = useAgents((s) => !needingInput(s.tasks));
   const shown = usePaneShown();
@@ -327,7 +340,9 @@ function RequestPanel({
       ) : pending ? (
         <>
           {scope}
-          {pending.type === "permission" && pending.form ? (
+          {lite && pending.type === "permission" && pending.urlElicitation ? (
+            <UrlElicitationCard task={task} entry={pending} elicitation={pending.urlElicitation} onReply={submit} />
+          ) : pending.type === "permission" && pending.form ? (
             <FormCard task={task} entry={pending} form={pending.form} onReply={submit} />
           ) : (
             <QuestionForm
@@ -368,8 +383,8 @@ function RequestPanel({
               Check Status
             </Button>
           )}
-          {settled && next && (
-            <Button variant="primary" onClick={() => select({ task: next.id })}>
+          {settled && next && phone && (
+            <Button variant="primary" onClick={() => phone.select({ task: next.id })}>
               {tx`Next: ${next.title}`}
             </Button>
           )}
