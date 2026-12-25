@@ -10,16 +10,15 @@ import {
   type StateEffect,
   type Text,
 } from "@codemirror/state";
+import { isolateHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import type { LanguageDescription, LanguageSupport } from "@codemirror/language";
-import { create } from "zustand";
 import type { EditorConfigProps } from "@/bindings";
 import type {
   DocId,
   DocumentInfo,
   EditorSettings,
   FileSettings,
-  LineEnding,
   OutlineItem,
   Settings,
   SyntaxHighlights,
@@ -38,14 +37,17 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
+import { isCustomFileType, onCustomFileTypesChange } from "@/platform/customFileTypes";
 import { inLinkedModule, useProjectRoots } from "@/platform/projectRoots";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
+import { moveResults } from "@/editor/resultPositions";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
 import {
   findLanguageDescription,
   languageInfo,
   loadLanguageInfos,
+  refreshLanguageInfos,
   loadSupport,
   loadedSupport,
   commentTokens,
@@ -78,6 +80,10 @@ import type { EditorSlot } from "./slot";
 import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { WorkspaceHistory } from "./workspaceHistory";
+import { useDocMeta, useOutline, type Banner, type DocMeta } from "./docMeta";
+
+export type { DocMeta } from "./docMeta";
+export { useDocMeta, useOutline } from "./docMeta";
 
 /**
  * Whether a comment fold is the file header (as opposed to a documentation
@@ -127,8 +133,6 @@ export function docCommentFolds(state: EditorState, info: LanguageInfo | undefin
   );
 }
 
-export type Banner = "binary" | "tooLarge" | "codeInsightDisabled" | "readOnly" | null;
-
 /** A view attached to a document outside the tab system (see `attachment.ts`). */
 export interface DocAttachmentTarget {
   /** Applies changes that are already in the model (another view / the backend). */
@@ -137,27 +141,6 @@ export interface DocAttachmentTarget {
   historyState?(): EditorState | null;
   adoptHistory?(state: EditorState): void;
 }
-
-export interface DocMeta {
-  doc: DocId;
-  path: string;
-  language: string;
-  uiMode: string | null;
-  encoding: string;
-  hasBom: boolean;
-  lineEnding: LineEnding;
-  readOnly: boolean;
-  dirty: boolean;
-  /** "Reload with Encoding" can re-decode this document's source bytes. */
-  canReloadEncoding: boolean;
-  banner: Banner;
-  indent: { tabSize: number; insertSpaces: boolean };
-}
-
-/** Reactive per-path document metadata (tabs, status bar, banners). */
-export const useDocMeta = create<Record<string, DocMeta>>(() => ({}));
-/** Outline per path for breadcrumbs (refreshed after edits settle). */
-export const useOutline = create<Record<string, OutlineItem[]>>(() => ({}));
 
 const REFRESH_DELAY = 450;
 /** Pacing of the re-asks when a plugin syntax provider missed the ask (#11157: empty answer kept forever). */
@@ -345,6 +328,8 @@ export class DocModel {
   readonly paths = new Set<string>();
   readonly virtual: boolean;
   readonly sync: DocSync;
+  /** `sync.localText` as search results last followed it. */
+  private resultsText: Text;
   readonly slots = new Set<EditorSlot>();
   /** Views outside the tab system sharing this document (e.g. the editable side of a diff). */
   readonly attachments = new Set<DocAttachmentTarget>();
@@ -468,6 +453,7 @@ export class DocModel {
       },
       manager.scheduler,
     );
+    this.resultsText = this.sync.localText;
   }
 
   getMeta(): DocMeta {
@@ -664,6 +650,7 @@ export class DocModel {
       if (s !== origin) s.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
     for (const a of this.attachments)
       if (a !== origin) a.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
+    this.moveResults(changes);
     this.syncSizeLimits(prevOverLimit);
     try {
       if (restored) this.modified.restore(changes);
@@ -677,19 +664,31 @@ export class DocModel {
     this.scheduleRefresh();
   }
 
+  private moveResults(changes: ChangeSet) {
+    const before = this.resultsText;
+    this.resultsText = this.sync.localText;
+    moveResults(this.paths, before, changes.desc, this.resultsText, { id: this.doc, version: this.sync.changedFrom });
+  }
+
   private applyRemote(cs: ChangeSet, grouped = false) {
     this.modified.map(cs);
     this.changeCounter++;
     const prevOverLimit = this.overInsightLimit;
     const primary = this.primarySlot();
-    for (const s of this.slots)
-      s.applyExternal(cs, [remoteChange.of(true), Transaction.addToHistory.of(!grouped && s === primary)]);
+    const annotations = (undoable: boolean) => [
+      remoteChange.of(true),
+      Transaction.addToHistory.of(undoable),
+      // Its own Undo step: an edit right after it is not part of the reload.
+      isolateHistory.of("full"),
+    ];
+    for (const s of this.slots) s.applyExternal(cs, annotations(!grouped && s === primary));
     // Without a tab, the first attached view keeps backend edits (Replace in Files…) undoable.
     let first = !grouped && !primary;
     for (const a of this.attachments) {
-      a.applyExternal(cs, [remoteChange.of(true), Transaction.addToHistory.of(first)]);
+      a.applyExternal(cs, annotations(first));
       first = false;
     }
+    this.moveResults(cs);
     this.syncSizeLimits(prevOverLimit);
     this.scheduleRefresh();
   }
@@ -700,6 +699,15 @@ export class DocModel {
    */
   setLanguage(language: string, ownUiMode: string | null = null) {
     if (this.closed || (language === this.meta.language && ownUiMode === this.ownUiMode)) return;
+    this.applyLanguage(language, ownUiMode);
+  }
+
+  /** The definition of a custom file type changed: the document of that type gets its new mode. */
+  customFileTypesChanged() {
+    if (!this.closed && isCustomFileType(this.meta.language)) this.applyLanguage(this.meta.language, this.ownUiMode);
+  }
+
+  private applyLanguage(language: string, ownUiMode: string | null) {
     this.info = languageInfo(language);
     this.ownUiMode = ownUiMode;
     const uiMode = ownUiMode ?? this.info?.uiMode ?? null;
@@ -1062,9 +1070,13 @@ export class DocModel {
    * and resolve `false` instead of writing it.
    */
   save(reason: "explicit", opts: { keepDiskChanges: true }): Promise<boolean>;
-  save(reason: "explicit" | "auto" | "exact"): Promise<void>;
-  save(reason: "explicit" | "auto" | "exact", opts?: { keepDiskChanges?: boolean }): Promise<boolean | void> {
-    const run = async (): Promise<boolean | void> => {
+  /** Resolves with the path written, or nothing when nothing was written (a no-op or a failure). */
+  save(reason: "explicit" | "auto" | "exact"): Promise<string | undefined>;
+  save(
+    reason: "explicit" | "auto" | "exact",
+    opts?: { keepDiskChanges?: boolean },
+  ): Promise<boolean | string | undefined> {
+    const run = async (): Promise<string | undefined | false> => {
       // `dirty` can lag behind the buffer: a dropped backend event or a reused model. Only a buffer
       // with nothing left to send is a real no-op — otherwise Ctrl+S would silently write nothing.
       if (this.closed || this.meta.readOnly || (!this.meta.dirty && this.sync.idle)) return;
@@ -1115,7 +1127,7 @@ export class DocModel {
         if (reason === "auto") return;
         if (!synced) throw new Error(tx("Untitled files were not saved"));
         await this.manager.saveAs(this);
-        return;
+        return isUntitledUri(this.path) ? undefined : this.path;
       }
       if (usePhoneRecovery.getState().current) {
         if (reason === "auto") return;
@@ -1133,13 +1145,15 @@ export class DocModel {
       if (this.backendDirty === observedDirty && (!observedDirty || observedDirty.version <= version))
         this.markClean(version);
       _emitEditorEvent({ type: "docSaved", doc: this.doc, path: this.path });
+      return this.path;
     };
     const saved = this.saving.then(run, run);
     this.saving = saved.then(
       () => {},
       () => {},
     );
-    return saved.then((written) => written !== false);
+    if (opts?.keepDiskChanges) return saved.then((written) => written !== false) as Promise<boolean>;
+    return saved as Promise<string | undefined>;
   }
 
   /** Save As turned this untitled buffer into the file `info` points at. */
@@ -1272,6 +1286,11 @@ export class DocumentManager {
       this.backend.onDirty((e) => this.deliver(e.doc, e.version, (m) => m.onBackendDirty(e))),
       useProjectRoots.subscribe(() => this.libraryChanged()),
       onLibraryRootsChanged(() => this.libraryChanged()),
+      onCustomFileTypesChange(() => {
+        void refreshLanguageInfos().then(() => {
+          for (const model of this.byId.values()) model.customFileTypesChanged();
+        });
+      }),
     );
     let prev = useEditorRegistry.getState().contributions;
     this.disposers.push(
@@ -1590,17 +1609,19 @@ export class DocumentManager {
    * With `refused`, an explicit save leaves a file changed on disk since it was edited alone and adds
    * its document there.
    */
-  async saveAll(reason: "explicit" | "auto", skipUntitled = false, refused?: Set<DocModel>) {
+  async saveAll(reason: "explicit" | "auto", skipUntitled = false, refused?: Set<DocModel>, written?: Set<string>) {
     const errors: unknown[] = [];
     await Promise.all(
       [...this.byId.values()]
         .filter((m) => !(skipUntitled && isUntitledUri(m.path)))
         .map((m) =>
           (reason === "explicit" && refused
-            ? m.save(reason, { keepDiskChanges: true }).then((written) => {
-                if (!written) refused.add(m);
+            ? m.save(reason, { keepDiskChanges: true }).then((saved) => {
+                if (!saved) refused.add(m);
               })
-            : m.save(reason)
+            : m.save(reason).then((saved) => {
+                if (written && typeof saved === "string") written.add(saved);
+              })
           ).catch((e) => {
             // The notification shows the message only; the log keeps the stack for reports.
             logError(`saving ${m.path} failed`, e);

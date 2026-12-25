@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { getAction } from "@/platform/actions";
 import { useFormFactor } from "@/platform/formFactor";
 import { useContributions, useSettingsPages } from "@/workbench/contributions";
-import { activateLiteFeatures, activatePhoneFeatures } from "./index";
+import { activateLiteFeatures, activatePhoneFeatures } from "./phone";
 
 it("registers Project on the left before the desktop client renders its tool windows", () => {
   const previous = useFormFactor.getState();
