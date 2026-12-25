@@ -1,3 +1,4 @@
+import { commandSession } from "@/platform/hostCommands";
 /**
  * Run configurations, the title bar run widget, the Run tool window (console +
  * test runner) and run/debug/stop actions.
@@ -1590,10 +1591,13 @@ export function activate(): () => void {
     }),
     onWorkflowSettingsChange(() => agentRunSettings(), trimAgentArchive),
     (() => {
+      let owner = commandSession();
       let prevLocation = projectLocation(useProject.getState().project?.root);
       return useProject.subscribe((s, prev) => {
         const nextLocation = projectLocation(s.project?.root);
-        if (nextLocation === prevLocation && s.project?.trusted === prev.project?.trusted) return;
+        const rebound = import.meta.env.MODE === "lite" && owner !== commandSession();
+        owner = commandSession();
+        if (!rebound && nextLocation === prevLocation && s.project?.trusted === prev.project?.trusted) return;
         const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
         prevLocation = nextLocation;
         resetRuns(!wasRemote);

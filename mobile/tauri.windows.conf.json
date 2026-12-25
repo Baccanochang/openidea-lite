@@ -8,6 +8,6 @@
     "beforeBuildCommand": "pnpm build:phone --mode lite"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "OpenIDEA Lite", "width": 1100, "height": 760 }]
+    "windows": [{ "label": "main", "title": "OpenIDEA Lite", "width": 1100, "height": 760, "dragDropEnabled": false }]
   }
 }

@@ -7,6 +7,8 @@ const mobile = resolve(import.meta.dirname, "../mobile");
 
 it("keeps the Lite pairing profile and release version independent of the other clients", () => {
   const config = JSON.parse(readFileSync(resolve(mobile, "tauri.windows.conf.json"), "utf8"));
+  // WebView2 must deliver File objects to Lite instead of local paths to the project host.
+  expect(config.app.windows[0].dragDropEnabled).toBe(false);
   expect(config.build.beforeDevCommand).toContain("--mode lite");
   expect(config.build.beforeBuildCommand).toContain("--mode lite");
   const base = JSON.parse(readFileSync(resolve(mobile, "tauri.conf.json"), "utf8"));

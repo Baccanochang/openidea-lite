@@ -155,3 +155,31 @@ it.each(["Copy to Clipboard", "Export to File"])(
     expect(text).toContain(`"id": ${rows[100]![0]}`);
   },
 );
+
+it("saves Lite rows on this computer without creating a host file", async () => {
+  vi.stubEnv("MODE", "lite");
+  const create = vi.spyOn(commands, "fsCreateFileBytes");
+  const write = vi.fn(),
+    close = vi.fn();
+  vi.stubGlobal("showSaveFilePicker", async () => ({
+    name: "items.csv",
+    createWritable: async () => ({ write, close }),
+  }));
+  setMachineRoute(() => null);
+  try {
+    render(
+      <ExportDialog
+        data={{ columns: [{ name: "n", type: "text" }], rows: [["local"]], table: "items", driver: "postgres" }}
+        source="items"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save on this computer" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(write).toHaveBeenCalledWith(expect.stringContaining("local"));
+    expect(create).not.toHaveBeenCalled();
+  } finally {
+    setMachineRoute(null);
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});

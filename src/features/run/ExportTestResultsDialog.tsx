@@ -1,3 +1,5 @@
+import { saveLocalText } from "@/platform/liteSave";
+import { commandSession } from "@/platform/hostCommands";
 /**
  * IDEA's Export Test Results dialog: HTML or XML, the output file, and whether to
  * open an HTML report in the browser once it is written.
@@ -81,6 +83,8 @@ export function ExportTestResultsDialog({
 }) {
   const fileNameId = useId();
   const folderId = useId();
+  const lite = import.meta.env.MODE === "lite";
+  const [owner] = useState(commandSession);
   const [options, setOptions] = useState(loadExportOptions);
   const [destination, setDestination] = useState<Destination>(() => ({
     folder: cwd,
@@ -89,7 +93,7 @@ export function ExportTestResultsDialog({
   const [busy, setBusy] = useState(false);
   const html = options.format === "html";
   const { folder, fileName, pickedPath } = destination;
-  const target = resolveDestination(destination, cwd);
+  const target = lite ? fileName.trim() : resolveDestination(destination, cwd);
 
   const update = (next: Partial<ExportOptions>) => {
     const merged = { ...options, ...next };
@@ -134,24 +138,38 @@ export function ExportTestResultsDialog({
     if (!target) return;
     setBusy(true);
     const text = exportTestResults(options.format, results, { name, cwd, date: new Date() });
-    const ok = await writeExportedFile(target, text, {
-      title: "Export Test Results",
-      failed: "Cannot export test results",
-      key: "run-test-export",
-      group: "run",
-      confirmed: pickedPath !== undefined,
-    });
-    setBusy(false);
-    if (!ok) return;
+    let saved = target;
+    if (lite) {
+      try {
+        const local = await saveLocalText(target, text, owner);
+        if (!local) return;
+        saved = local;
+      } catch (error) {
+        notifications().notify({ level: "error", title: "Cannot export test results", body: String(error) });
+        return;
+      } finally {
+        setBusy(false);
+      }
+    } else {
+      const ok = await writeExportedFile(target, text, {
+        title: "Export Test Results",
+        failed: "Cannot export test results",
+        key: "run-test-export",
+        group: "run",
+        confirmed: pickedPath !== undefined,
+      });
+      setBusy(false);
+      if (!ok) return;
+    }
     onClose();
     notifications().notify({
       group: "run",
       level: "info",
       title: "Test results exported",
-      body: target,
+      body: saved,
       key: "run-test-export",
     });
-    if (html && options.openInBrowser) void openExportedFile(target);
+    if (!lite && html && options.openInBrowser) void openExportedFile(target);
   };
 
   return (
@@ -174,9 +192,7 @@ export function ExportTestResultsDialog({
           <Radio name="test-export-format" label="XML" checked={!html} onChange={() => update({ format: "xml" })} />
         </fieldset>
         <fieldset className={styles.exportOutput}>
-          <legend>
-            <T>Output</T>
-          </legend>
+          <legend>{lite ? <T>Save on this computer</T> : <T>Output</T>}</legend>
           <label htmlFor={fileNameId}>
             <T>File name</T>
           </label>
@@ -187,24 +203,30 @@ export function ExportTestResultsDialog({
             value={fileName}
             onChange={(e) => setDestination({ folder, fileName: e.target.value })}
           />
-          <label htmlFor={folderId}>
-            <T>Folder</T>
-          </label>
-          <div className={styles.inputWithButton}>
-            <Input
-              id={folderId}
-              value={folder}
-              onChange={(e) => setDestination({ folder: e.target.value, fileName })}
-            />
-            <IconButton icon="folder" title="Browse…" onClick={() => void browse()} />
-          </div>
+          {!lite && (
+            <>
+              <label htmlFor={folderId}>
+                <T>Folder</T>
+              </label>
+              <div className={styles.inputWithButton}>
+                <Input
+                  id={folderId}
+                  value={folder}
+                  onChange={(e) => setDestination({ folder: e.target.value, fileName })}
+                />
+                <IconButton icon="folder" title="Browse…" onClick={() => void browse()} />
+              </div>
+            </>
+          )}
         </fieldset>
-        <Checkbox
-          checked={html && options.openInBrowser}
-          disabled={!html}
-          onChange={(v) => update({ openInBrowser: v })}
-          label="Open exported file in browser"
-        />
+        {!lite && (
+          <Checkbox
+            checked={html && options.openInBrowser}
+            disabled={!html}
+            onChange={(v) => update({ openInBrowser: v })}
+            label="Open exported file in browser"
+          />
+        )}
       </div>
     </Dialog>
   );

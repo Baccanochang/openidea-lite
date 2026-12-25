@@ -24,8 +24,29 @@ import { defineTemplateUiPoints } from "./templatePoints";
 import { providePluginThemePreviews, syncPluginProjection, trackPluginTheme } from "./themeRuntime";
 
 export function registerPluginsPage(): () => void {
+  if (import.meta.env.MODE === "lite") {
+    let remove: (() => void) | undefined;
+    const sync = () => {
+      if (useFormFactor.getState().formFactor === "phone") {
+        remove?.();
+        remove = undefined;
+      } else {
+        remove ??= registerPage();
+      }
+    };
+    sync();
+    const off = useFormFactor.subscribe(sync);
+    return () => {
+      off();
+      remove?.();
+    };
+  }
   // Plugins are installed and managed on the desktop a phone is paired with.
   if (useFormFactor.getState().formFactor === "phone") return () => {};
+  return registerPage();
+}
+
+function registerPage() {
   return registerSettingsPage({
     id: SETTINGS_PAGE_ID,
     title: "Plugins",

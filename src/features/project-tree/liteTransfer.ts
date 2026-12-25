@@ -39,10 +39,20 @@ export function checkName(name: string) {
   )
     throw Error(name);
 }
-export async function transfer(paths: readonly string[], mode: "download" | "Files" | "Folder") {
+export async function transfer(
+  paths: readonly string[],
+  mode: "download" | "Files" | "Folder",
+  files?: readonly File[],
+) {
   const session = commandSession(),
     project = useProject.getState().project;
-  if (!session || !project || busy || !(mode === "download" ? liteDownload() : liteUpload(mode === "Folder"))) return;
+  if (
+    !session ||
+    !project ||
+    busy ||
+    !(files ? supports("fs_create_file_bytes") : mode === "download" ? liteDownload() : liteUpload(mode === "Folder"))
+  )
+    return;
   busy = true;
   let cancelled = false,
     current = "",
@@ -121,17 +131,17 @@ export async function transfer(paths: readonly string[], mode: "download" | "Fil
       throw e;
     }
   }
-  async function upload(handle: FileSystemHandle, parent: string, depth = 0) {
+  async function upload(handle: FileSystemHandle | File, parent: string, depth = 0) {
     const path = joinPath(parent, handle.name);
     progress(path);
     checkName(handle.name);
     if (depth > 100) throw Error(path);
-    if (handle.kind === "directory") {
+    if ("kind" in handle && handle.kind === "directory") {
       await call(commands.fsCreateDir(path));
       for await (const child of (handle as Folder & { values(): AsyncIterable<FileSystemHandle> }).values())
         await upload(child, path, depth + 1);
     } else {
-      const file = await (handle as FileSystemFileHandle).getFile();
+      const file = "kind" in handle ? await (handle as FileSystemFileHandle).getFile() : handle;
       if (file.size > 8 * 1024 * 1024) throw Error(tx("Upload limit: 8 MiB"));
       const data = toBase64(new Uint8Array(await file.arrayBuffer()));
       check();
@@ -146,9 +156,16 @@ export async function transfer(paths: readonly string[], mode: "download" | "Fil
       for (const path of paths) await download(folder, path);
     } else {
       const items =
-        mode === "Files"
+        files ??
+        (mode === "Files"
           ? await picker.showOpenFilePicker({ multiple: true })
-          : [await picker.showDirectoryPicker({ mode: "read" })];
+          : [await picker.showDirectoryPicker({ mode: "read" })]);
+      const names = new Set<string>();
+      for (const item of items) {
+        checkName(item.name);
+        if (names.has(item.name.toUpperCase())) throw Error(item.name);
+        names.add(item.name.toUpperCase());
+      }
       for (const item of items) await upload(item, paths[0]!);
       check();
       void executeAction("project.refresh");

@@ -273,3 +273,25 @@ describe("defaultExportName", () => {
     expect(defaultExportName("...", "html")).toBe("Test Results - Tests.html");
   });
 });
+
+it("saves Lite reports locally and leaves the host alone", async () => {
+  vi.stubEnv("MODE", "lite");
+  const write = vi.fn(),
+    close = vi.fn();
+  vi.stubGlobal("showSaveFilePicker", async () => ({
+    name: "report.html",
+    createWritable: async () => ({ write, close }),
+  }));
+  try {
+    const done = open();
+    press("OK");
+    await waitFor(() => expect(done).toHaveBeenCalledOnce());
+    expect(write).toHaveBeenCalledWith(expect.stringContaining("TestAdd"));
+    expect(close).toHaveBeenCalledOnce();
+    expect(written).toEqual([]);
+    expect(commands.fsOpenWithSystem).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+});

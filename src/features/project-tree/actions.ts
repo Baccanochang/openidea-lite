@@ -642,7 +642,14 @@ export function registerProjectActions(): () => void {
     },
     { id: "project.copy", title: "Copy", category: "Project View", when: FOCUS, run: () => copySelection(false) },
     { id: "project.cut", title: "Cut", category: "Project View", when: FOCUS, run: () => copySelection(true) },
-    { id: "project.paste", title: "Paste", category: "Project View", when: FOCUS, run: () => paste() },
+    {
+      id: "project.paste",
+      title: "Paste",
+      category: "Project View",
+      when: FOCUS,
+      keyWhen: import.meta.env.MODE === "lite" ? "false" : FOCUS,
+      run: () => paste(),
+    },
     {
       id: "project.copyPath",
       title: "Copy Path",
@@ -685,6 +692,16 @@ export function registerProjectActions(): () => void {
             when: OPEN,
             enabled: () => liteUpload(false),
             run: ({ arg }) => {
+              if (
+                arg &&
+                typeof arg === "object" &&
+                "files" in arg &&
+                Array.isArray(arg.files) &&
+                "target" in arg &&
+                typeof arg.target === "string" &&
+                arg.files.every((f) => f instanceof File)
+              )
+                return transfer([arg.target], "Files", arg.files);
               const target = typeof arg === "string" ? arg : nodesFrom(contextTarget(arg)).find((n) => n.dir)?.path;
               if (target) return transfer([target], "Files");
             },

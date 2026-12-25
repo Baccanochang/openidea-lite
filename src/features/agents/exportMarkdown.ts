@@ -3,6 +3,8 @@
  * document header, prompts, agent replies, and a short line for each tool call.
  */
 import type { AgentEntry, AgentTask, AgentToolDiff } from "@/bindings";
+import { saveLocalText } from "@/platform/liteSave";
+import { commandSession } from "@/platform/hostCommands";
 import { writeDesktopText } from "@/platform/desktopFiles";
 import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
@@ -453,6 +455,7 @@ function errorMessage(error: unknown): string {
 /** Exports `task` to a Markdown file chosen in the local save dialog. */
 export async function exportTaskAsMarkdown(task: AgentTask): Promise<boolean> {
   if (activeExports.has(task.id)) return false;
+  const owner = commandSession();
   activeExports.add(task.id);
   try {
     let entries: AgentEntry[];
@@ -468,6 +471,7 @@ export async function exportTaskAsMarkdown(task: AgentTask): Promise<boolean> {
       return false;
     }
 
+    if (owner !== commandSession()) return false;
     // Re-read the task after loading entries so provider handoffs or title updates aren't stale.
     const current = useAgents.getState().tasks.get(task.id) ?? task;
     const markdown = formatConversationMarkdown(current, entries);
@@ -482,15 +486,20 @@ export async function exportTaskAsMarkdown(task: AgentTask): Promise<boolean> {
 
     let path: string | null;
     try {
-      // Lazy on purpose: loading platform/dialog starts its GTK capability probe at module load.
-      const { save } = await import("@/platform/dialog");
-      path = await save({
-        title: tx("Export Conversation as Markdown"),
-        defaultPath: defaultExportFilename(current.title),
-        filters: [{ name: tx("Markdown File"), extensions: ["md"] }],
-      });
-      if (!path) return false;
-      await writeDesktopText(path, markdown);
+      if (import.meta.env.MODE === "lite") {
+        path = await saveLocalText(defaultExportFilename(current.title), markdown, owner);
+        if (!path) return false;
+      } else {
+        // Lazy on purpose: loading platform/dialog starts its GTK capability probe at module load.
+        const { save } = await import("@/platform/dialog");
+        path = await save({
+          title: tx("Export Conversation as Markdown"),
+          defaultPath: defaultExportFilename(current.title),
+          filters: [{ name: tx("Markdown File"), extensions: ["md"] }],
+        });
+        if (!path) return false;
+        await writeDesktopText(path, markdown);
+      }
     } catch (error) {
       notifications().notify({
         level: "error",

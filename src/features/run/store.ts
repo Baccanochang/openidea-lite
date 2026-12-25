@@ -37,6 +37,7 @@ import {
 import { downloadJdkActions } from "@/platform/jdk";
 import { buildToolRecovery, goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { useProject } from "@/platform/project";
+import { commandSession, usePairedHost } from "@/platform/hostCommands";
 import { isRemoteWindow } from "@/platform/remote";
 import { executeAction } from "@/platform/actions";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -166,6 +167,7 @@ export interface RunSession {
 }
 
 interface SessionRuntime {
+  owner: ReturnType<typeof commandSession>;
   dotnetReports?: DotnetReports;
   xcodeReports?: XcodeReports;
   resolveRequest?: { id: RequestId; controller: AbortController };
@@ -314,6 +316,7 @@ let loadConfigsSeq = 0;
 export async function loadConfigs(): Promise<void> {
   if (useProject.getState().project?.trusted === false) return;
   const seq = ++loadConfigsSeq;
+  const owner = commandSession();
   const root = useProject.getState().project?.root;
   if (!root) {
     useRun.setState({ configs: [], loaded: false, selectedId: null });
@@ -325,12 +328,12 @@ export async function loadConfigs(): Promise<void> {
   }
   try {
     const [saved] = await Promise.all([call(commands.runConfigs()), loadRunTemplates()]);
-    if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
+    if (seq !== loadConfigsSeq || owner !== commandSession() || useProject.getState().project?.root !== root) return;
     // Temporary configs survive reloads (and restarts) until saved or evicted; a saved one wins.
     // They are kept without what settings derived: today's toolchains apply to them, as to the others.
     const kept = readTemporary(root).filter((t) => !saved.some((c) => c.id === t.id));
     const temps = kept.length ? await call(commands.runApplySettings(kept)).catch(() => kept) : kept;
-    if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
+    if (seq !== loadConfigsSeq || owner !== commandSession() || useProject.getState().project?.root !== root) return;
     const configs = [...saved, ...temps];
     if (useProject.getState().project?.unity) {
       if (!configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
@@ -397,12 +400,17 @@ export async function loadConfigs(): Promise<void> {
       loadError: null,
       selectedId,
     });
-    if (isRemoteWindow() && !reattached) {
+    const paired =
+      import.meta.env.MODE === "lite" &&
+      usePairedHost.getState() &&
+      owner?.commands.includes("run_list") &&
+      owner.commands.includes("run_attach");
+    if ((paired || isRemoteWindow()) && !reattached) {
       reattached = true;
       void reattachRemoteRuns(root, configs);
     }
   } catch (e) {
-    if (seq !== loadConfigsSeq) return;
+    if (seq !== loadConfigsSeq || owner !== commandSession()) return;
     useRun.setState({ loaded: true, loadError: e instanceof Error ? e.message : String(e) });
   }
 }
@@ -413,18 +421,23 @@ export async function loadConfigs(): Promise<void> {
  * of the configurations would show it in a second tab.
  */
 let reattached = false;
+let runEpoch = 0;
 
 /** Reattaches running `ProcessManager` sessions (including `docker compose up`, `docker run` and apps) on a persistent remote daemon. */
 async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig[]): Promise<void> {
+  const epoch = runEpoch;
+  const owner = commandSession();
+  const current = () =>
+    epoch === runEpoch && owner === commandSession() && useProject.getState().project?.root === root;
   let live;
   try {
     live = await commands.runList();
   } catch {
-    if (useProject.getState().project?.root === root) reattached = false;
+    if (current()) reattached = false;
     return;
   }
-  if (useProject.getState().project?.root !== root) return;
   for (const info of live) {
+    if (!current()) return;
     if (!info.running) continue;
     const { sessions } = useRun.getState();
     if (sessions.some((s) => s.runId === info.id || (s.status === "starting" && s.config.id === info.configId)))
@@ -432,14 +445,22 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
     const sessionId = `run${++sessionSeq}`;
     const channel = new Channel<OutputChunk>();
     let generation = 0;
+    let attaching = true;
+    const early: OutputChunk[] = [];
     channel.onmessage = (chunk) => {
+      if (!current()) return;
+      if (attaching) {
+        early.push(chunk);
+        return;
+      }
       if (runtimes.get(sessionId)?.generation !== generation) return;
       enqueue(sessionId, chunk);
     };
     try {
       // oxlint-disable-next-line no-await-in-loop -- attaches in turn with a project guard, then adds the session to shared run state
       const attached = await call(commands.runAttach(info.id, channel));
-      if (useProject.getState().project?.root !== root) return;
+      attaching = false;
+      if (!current()) return;
       if (useRun.getState().sessions.some((s) => s.runId === info.id)) continue;
       const config = knownConfigs.find((c) => c.id === attached.config.id) ?? attached.config;
       const rt = newRuntime(config);
@@ -464,6 +485,7 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
         activeSession: s.activeSession ?? sessionId,
       }));
       for (const chunk of attached.buffered) enqueue(sessionId, chunk);
+      for (const chunk of early) enqueue(sessionId, chunk);
       flush(sessionId);
       // It may have exited between the two answers, before there was a session to finish.
       const exited = pendingExits.get(info.id);
@@ -472,6 +494,7 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
         finishSession(sessionId, exited);
       }
     } catch {
+      attaching = false;
       /* run exited before attach */
     }
   }
@@ -1046,6 +1069,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
     queue: [],
     flushHandle: null,
     flushedAt: -Infinity,
+    owner: commandSession(),
     generation: 0,
     lineListeners: [],
     systemListeners: [],
@@ -1671,15 +1695,20 @@ async function startRunIn(
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
+    const attachedHere = () =>
+      import.meta.env.MODE !== "lite" || (rt.owner === commandSession() && runtimes.get(sessionId) === rt);
+    if (!attachedHere()) return null;
     const processStarted = performance.now();
     const request = { id: nextRequestId(), controller: new AbortController() };
     rt.resolveRequest = request;
     const info = await startWithRemedies(started, () => {
       request.controller.signal.throwIfAborted();
+      if (!attachedHere()) throw new DOMException("Cancelled", "AbortError");
       return call(commands.runStart(started, channel, request.id));
     }).finally(() => {
       if (rt.resolveRequest === request) delete rt.resolveRequest;
     });
+    if (!attachedHere()) return null;
     // Stopped, closed or started again meanwhile: nothing would own this process.
     if (
       request.controller.signal.aborted ||
@@ -2086,15 +2115,15 @@ async function runBeforeStop(hook: (runId: RunId) => Promise<void>, runId: RunId
 }
 
 const STOP_CHECK_MS = 2000;
-const watchedStops = new Set<RunId>();
+const watchedStops = new Set<string>();
 
 /**
  * Asks the backend whether a stopping process is still there. Its exit is an event sent once, which
  * a remote connection that drops at that moment loses: the session would stay "stopping" for ever.
  */
 async function watchStopping(sessionId: string, runId: RunId): Promise<void> {
-  if (watchedStops.has(runId)) return;
-  watchedStops.add(runId);
+  if (watchedStops.has(sessionId)) return;
+  watchedStops.add(sessionId);
   try {
     // The exit event may be right behind the first answer that says the process is gone.
     for (let gone = 0; gone < 2;) {
@@ -2108,11 +2137,17 @@ async function watchStopping(sessionId: string, runId: RunId): Promise<void> {
     }
     if (getSession(sessionId)?.runId === runId) finishSession(sessionId, null);
   } finally {
-    watchedStops.delete(runId);
+    watchedStops.delete(sessionId);
   }
 }
 
 export async function stopSession(sessionId: string): Promise<void> {
+  const owner = commandSession();
+  if (
+    import.meta.env.MODE === "lite" &&
+    (!owner || owner !== runtimes.get(sessionId)?.owner || !owner.commands.includes("run_stop"))
+  )
+    return;
   const session = getSession(sessionId);
   if (!session) return;
   if (isLive(session) && runtimes.get(sessionId)?.stopHandler) {
@@ -2163,6 +2198,7 @@ export async function stopSession(sessionId: string): Promise<void> {
     rt.stopSent = true;
   }
   try {
+    if (import.meta.env.MODE === "lite" && owner !== commandSession()) return;
     await call(commands.runStop(runId));
     void watchStopping(sessionId, runId);
   } catch (e) {
@@ -2529,7 +2565,12 @@ export async function closeSessionTab(sessionId: string): Promise<boolean> {
   const session = getSession(sessionId);
   if (!session) return false;
   const running = isLive(session);
-  if (running && workflowSettings().run.confirmTerminate && !(await confirmTerminate(session.config.name)))
+  if (
+    running &&
+    import.meta.env.MODE !== "lite" &&
+    workflowSettings().run.confirmTerminate &&
+    !(await confirmTerminate(session.config.name))
+  )
     return false;
   closeSession(sessionId);
   return true;
@@ -2542,7 +2583,7 @@ export async function closeSessionTab(sessionId: string): Promise<boolean> {
 export function closeSession(sessionId: string, options: { agentTabClosed?: boolean } = {}) {
   const session = getSession(sessionId);
   if (!session) return;
-  if (isLive(session)) void stopSession(sessionId);
+  if (isLive(session) && import.meta.env.MODE !== "lite") void stopSession(sessionId);
   const agent = agentName(session.config);
   if (agent !== null && options.agentTabClosed !== false && isTauri())
     void call(commands.mcpAgentRunClosed(agent)).catch(() => {});
@@ -2570,7 +2611,9 @@ export function runningSessions(): RunSession[] {
 
 /** Stops everything (unless detaching from a persistent remote backend) and forgets sessions. */
 export function resetRuns(stopBackend = true) {
-  if (stopBackend) for (const s of runningSessions()) void stopSession(s.id);
+  runEpoch++;
+  loadConfigsSeq++;
+  if (stopBackend && import.meta.env.MODE !== "lite") for (const s of runningSessions()) void stopSession(s.id);
   for (const rt of runtimes.values()) {
     cancelFlush(rt);
     rt.dispose?.();

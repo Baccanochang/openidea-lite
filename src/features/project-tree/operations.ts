@@ -645,7 +645,7 @@ export function copySelection(cut: boolean) {
   );
   if (!paths.length) return;
   // Remote paths are useful as text, but do not name files on the client.
-  const remote = isRemoteWindow();
+  const remote = import.meta.env.MODE === "lite" || isRemoteWindow();
   const osWrite = (async () => {
     if (!remote) return osClipboard().setFiles(paths);
     await writeClipboardText(paths.join("\n"));
@@ -676,6 +676,7 @@ export function refreshOsClipboard(): Promise<void> {
 
 async function readOsClipboard(reason: "focus" | "paste"): Promise<string[] | null> {
   const { clipboard } = get();
+  if (import.meta.env.MODE === "lite") return [];
   const handedOff = await clipboard?.osWrite;
   // Requesting data can block on another app. Focus needs only the advertised
   // types unless we must compare file URLs with a successful Copy/Cut.
@@ -725,6 +726,7 @@ export async function paste(target = targetFolder()) {
   if (!clipboard?.remote && external.length && !sameFiles(external, clipboard?.paths))
     return pasteFromOsClipboard(external, target);
   if (!clipboard?.paths.length) {
+    if (import.meta.env.MODE === "lite") return;
     if (await pasteImage(target)) return;
     if (await pasteJavaCode(target)) return;
     notifications().notify({ level: "info", title: "No files on the clipboard" });
@@ -1144,6 +1146,7 @@ export async function dropPaths(paths: string[], target: string, copy: boolean) 
 
 /** Files dropped from the OS: copied into `target` (never moved). */
 export async function importExternal(paths: string[], target: string) {
+  if (import.meta.env.MODE === "lite") return;
   const { root } = get();
   if (!root || !paths.length || isReadOnlyPath(target)) return;
   // The OS reports Windows paths as `E:\\dir\\file`; entries are named from `/`-separated paths.

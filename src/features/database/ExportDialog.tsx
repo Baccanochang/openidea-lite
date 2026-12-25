@@ -1,3 +1,5 @@
+import { saveLocalText } from "@/platform/liteSave";
+import { commandSession } from "@/platform/hostCommands";
 /**
  * IDEA's Export Data dialog: extractor (format) and its options on the left,
  * a live preview on the right; copies to the clipboard or writes a file.
@@ -63,13 +65,17 @@ export function ExportDialog({
   initialFormat?: ExportFormat;
 }) {
   const [format, setFormat] = useState<ExportFormat>(initialFormat);
+  const lite = import.meta.env.MODE === "lite";
+  const [owner] = useState(commandSession);
   const [options, setOptions] = useState<ExportOptions>(DEFAULT_EXPORT_OPTIONS);
   const ext = EXPORT_FORMATS.find((f) => f.id === format)!.extension;
   const paired = hasMachineRoute();
-  const [dir, setDir] = useState(() => (paired ? (useProject.getState().project?.root ?? null) : lastExportDir()));
+  const [dir, setDir] = useState(() =>
+    lite ? null : paired ? (useProject.getState().project?.root ?? null) : lastExportDir(),
+  );
   const [file, setFile] = useState(() => (dir ? joinPath(dir, `${data.table}.${ext}`) : `${data.table}.${ext}`));
   useEffect(() => {
-    if (paired || lastExportDir()) return;
+    if (lite || paired || lastExportDir()) return;
     void import("@tauri-apps/api/path")
       .then((p) => p.homeDir())
       .then((home) => {
@@ -77,7 +83,7 @@ export function ExportDialog({
         setFile((f) => (f.includes("/") || f.includes("\\") ? f : joinPath(home, f)));
       })
       .catch(() => {});
-  }, [paired]);
+  }, [paired, lite]);
   const changeFormat = (f: ExportFormat) => {
     setFormat(f);
     // The file follows the format's extension.
@@ -116,10 +122,14 @@ export function ExportDialog({
   const toFile = async () => {
     const path = file.trim();
     if (!path) return;
-    const target = /^([a-zA-Z]:)?[\\/]/.test(path) || !dir ? path : joinPath(dir, path);
+    let target = /^([a-zA-Z]:)?[\\/]/.test(path) || !dir ? path : joinPath(dir, path);
     try {
       // The phone has no desktop file writer. Create a new file on the project host without overwriting.
-      if (paired) await call(commands.fsCreateFileBytes(target, toBase64(new TextEncoder().encode(text()))));
+      if (lite) {
+        const local = await saveLocalText(path, text(), owner);
+        if (!local) return;
+        target = local;
+      } else if (paired) await call(commands.fsCreateFileBytes(target, toBase64(new TextEncoder().encode(text()))));
       else {
         await call(commands.dbExportFile(target, text()));
         rememberExportDir(target);
@@ -155,7 +165,12 @@ export function ExportDialog({
             closeDialog();
           },
         },
-        { label: "Export to File", role: "default", disabled: !file.trim(), onClick: () => void toFile() },
+        {
+          label: lite ? "Save on this computer" : "Export to File",
+          role: "default",
+          disabled: !file.trim(),
+          onClick: () => void toFile(),
+        },
       ]}
     >
       <div className={styles.exportDialog}>
@@ -191,7 +206,7 @@ export function ExportDialog({
           </span>
           <div className={styles.formRow}>
             <Input mono aria-label="Output file" value={file} onChange={(e) => setFile(e.target.value)} />
-            <IconButton icon="folder" title="Browse…" onClick={() => void browse()} />
+            {!lite && <IconButton icon="folder" title="Browse…" onClick={() => void browse()} />}
           </div>
         </div>
         <div className={styles.exportPreview}>

@@ -548,6 +548,39 @@ describe("formatConversationMarkdown", () => {
 });
 
 describe("exportTaskAsMarkdown & agents.exportMarkdown action", () => {
+  it("uses only a local handle in Lite and aborts failed writes", async () => {
+    vi.stubEnv("MODE", "lite");
+    const abort = vi.fn().mockResolvedValue(undefined);
+    const close = vi.fn();
+    const picker = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException("cancel", "AbortError"))
+      .mockResolvedValue({
+        name: "local.md",
+        createWritable: async () => ({
+          write: async () => {
+            throw Error("full");
+          },
+          abort,
+          close,
+        }),
+      });
+    vi.stubGlobal("showSaveFilePicker", picker);
+    try {
+      agentEntries.mockResolvedValue({ status: "ok", data: [{ type: "agent", text: "Done." }] });
+      const task = makeTask();
+      expect(await exportTaskAsMarkdown(task)).toBe(false);
+      expect(notify).not.toHaveBeenCalled();
+      expect(await exportTaskAsMarkdown(task)).toBe(false);
+      expect(abort).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(writeDesktopText).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
   it("loads full entries via agentEntries, opens the save dialog with a relative .md filename, and writes via writeDesktopText", async () => {
     const task = makeTask();
     useAgents.setState({ tasks: new Map([[task.id, task]]) });

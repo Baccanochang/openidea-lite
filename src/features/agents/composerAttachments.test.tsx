@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ProjectInfo } from "@/bindings";
 import { setCommandsRunElsewhere } from "@/platform/choosePath";
+import { usePairedHost } from "@/platform/hostCommands";
 import { useProject } from "@/platform/project";
 import { setMachineRoute } from "@/platform/tauriCore";
 
@@ -218,6 +219,37 @@ describe("Composer Attach File…", () => {
     expect(chip?.getAttribute("title")).toContain("12 B");
     expect(chip?.getAttribute("title")).toContain("Staged read-only copy");
     expect(chip?.getAttribute("title")).toContain("PDF is sent as a file reference");
+  });
+
+  it("keeps denied Lite uploads out of the project and the draft", async () => {
+    vi.stubEnv("MODE", "lite");
+    usePairedHost.setState({ host: false, commands: ["agent_stage_attachment"] }, true);
+    setCommandsRunElsewhere(true);
+    mocks.agentStageAttachment.mockRejectedValue(Error("denied"));
+    try {
+      const { container } = render(
+        <Composer
+          id={ID}
+          placeholder="Ask"
+          root="/workspace"
+          projectRoot="/workspace"
+          commands={[]}
+          history={[]}
+          config={[]}
+          onSubmit={vi.fn()}
+        />,
+      );
+      fireEvent.change(container.querySelector('input[type="file"]')!, {
+        target: { files: [new File(["x"], "test.txt")] },
+      });
+      await waitFor(() => expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error" })));
+      expect(mocks.agentStageAttachment).toHaveBeenCalledOnce();
+      expect(composerDraft(ID).files).toEqual([]);
+      expect(mocks.invokeLocal).not.toHaveBeenCalled();
+    } finally {
+      usePairedHost.setState(null, true);
+      vi.unstubAllEnvs();
+    }
   });
 
   it("opens the local file input instead of the desktop/host dialog on paired mobile clients", async () => {

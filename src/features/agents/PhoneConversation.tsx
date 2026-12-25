@@ -8,6 +8,12 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { create } from "zustand";
+import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
+import { commandSession, usePairedHost } from "@/platform/hostCommands";
+import { executeAction } from "@/platform/actions";
+import { Sheet } from "@/phone/WorkspaceViews";
+import { PhoneTaskList } from "./PhoneTaskList";
 import clsx from "clsx";
 import type { AgentChange, AgentEntry, AgentTask } from "@/bindings";
 import { usePhoneRecovery } from "@/phone/session";
@@ -194,14 +200,89 @@ interface DecisionProps extends Scope {
   drafts: RefObject<Map<string, QuestionAnswer[]>>;
 }
 
+type Visit = { owner: ReturnType<typeof commandSession>; workspace: string; origin: string; target: TaskTarget };
+const useVisit = create<Visit | null>(() => null);
+
+function LiteDecisions(props: DecisionProps) {
+  const { task, entries, lite } = props;
+  const tx = useTx();
+  const [picker, setPicker] = useState(false);
+  const shown = usePaneShown();
+  const tasks = useAgents((s) => s.tasks);
+  usePairedHost();
+  const owner = commandSession();
+  const visit = useVisit();
+  const here =
+    visit && visit.owner === owner && visit.workspace === lite?.key && visit.target.task === task.id ? visit : null;
+  const origin = here && tasks.get(here.origin);
+  const next = [...tasks.values()].find((t) => t.id !== task.id && t.status === "needsInput");
+  const select = (target: TaskTarget, back = false) => {
+    setPicker(false);
+    if (
+      !shown ||
+      !owner ||
+      owner !== commandSession() ||
+      !lite ||
+      lite.key !== useActiveWorkspace.getState().current?.key
+    )
+      return;
+    const current = useAgents.getState();
+    const dest = current.tasks.get(target.task);
+    if (!dest || dest.id === task.id || (!back && dest.status !== "needsInput")) return;
+    const request = target.request ?? current.entries.get(dest.id)?.findLast(isOpenRequest);
+    useVisit.setState(
+      back ? null : { owner, workspace: lite.key, origin: origin?.id ?? task.id, target: { task: dest.id, request } },
+      true,
+    );
+    void executeAction("agents.openTask", dest.id);
+  };
+  const requested = here?.target.request;
+  const request = entries?.find((e) => isOpenRequest(e) && (!requested || sameRequest(e, requested)));
+  useEffect(() => {
+    if (
+      here &&
+      requested &&
+      entries?.some(
+        (e) => (e.type === "permission" || e.type === "question") && sameRequest(e, requested) && e.chosen != null,
+      )
+    ) {
+      useVisit.setState({ ...here, target: { task: task.id } }, true);
+    }
+  }, [here, requested, entries, task.id]);
+  const index = request && entries ? firstEntry(entries) + entries.indexOf(request) : null;
+  return (
+    <>
+      {request && isOpenRequest(request) && task.status !== "archived" && (
+        <RequestPanel key={JSON.stringify([task.id, request.type, request.id, index])} {...props} request={request} />
+      )}
+      {(next || origin) && (
+        <div className={styles.notice}>
+          {next && (
+            <Button variant="ghost" aria-haspopup="dialog" onClick={() => setPicker(true)}>
+              {tx("Needs Input")}
+            </Button>
+          )}
+          {next && !request && <Button onClick={() => select({ task: next.id })}>{tx`Next: ${next.title}`}</Button>}
+          {origin && (
+            <Button
+              variant="ghost"
+              onClick={() => select({ task: origin.id }, true)}
+            >{tx`Return to ${origin.title}`}</Button>
+          )}
+        </div>
+      )}
+      {shown && picker && (
+        <Sheet title={tx("Switch Task")} onDismiss={() => setPicker(false)}>
+          <PhoneTaskList pendingOnly current={task.id} onSelect={(target) => select(target)} />
+        </Sheet>
+      )}
+    </>
+  );
+}
+
 export function PhoneDecisions(props: DecisionProps) {
   if (!props.lite) return <PhoneRequests {...props} />;
-  const { task, entries } = props;
-  if (!entries || task.status === "archived") return null;
-  const request = entries.find(isOpenRequest);
-  if (!request) return null;
-  const index = firstEntry(entries) + entries.indexOf(request);
-  return <RequestPanel key={JSON.stringify([task.id, request.type, request.id, index])} {...props} request={request} />;
+  return <LiteDecisions {...props} />;
 }
 function PhoneRequests(props: DecisionProps) {
   const { task, entries } = props;

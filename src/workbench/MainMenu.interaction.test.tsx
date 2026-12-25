@@ -642,3 +642,16 @@ it("shows Recompile '<file>.java' when a Java file is active and disabled Recomp
     clearContext("editorPath");
   }
 });
+
+it("retries a failed Lite menu request", async () => {
+  vi.stubEnv("MODE", "lite");
+  try {
+    vi.mocked(commands.menuModel).mockRejectedValueOnce(Error("offline"));
+    setStyle("merged");
+    render(<MainMenu />);
+    fireEvent.click(await screen.findByRole("button", { name: /Retry/ }));
+    expect(await screen.findByRole("menuitem", { name: /File/ })).toBeDefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

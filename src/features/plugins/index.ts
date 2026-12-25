@@ -50,6 +50,22 @@ import {
 } from "./store";
 
 export function activate(): () => void {
+  const settingsAction = {
+    id: "plugins.settings",
+    title: "Plugins…",
+    category: "Plugins",
+    icon: "plugin" as const,
+    keywords: ["extensions", "manage plugins"],
+    run: () => void executeAction("file.settings", SETTINGS_PAGE_ID),
+  };
+  if (import.meta.env.MODE === "lite") {
+    const page = registerPluginsPage();
+    const off = registerActions([{ ...settingsAction, when: "formFactor != 'phone'" }]);
+    return () => {
+      off();
+      page();
+    };
+  }
   const disposers = [
     registerPluginsPage(),
     registerOverlay({ id: "plugins.consent", component: ConsentDialogHost }),
@@ -58,14 +74,7 @@ export function activate(): () => void {
     providePluginThemePreviews(),
     registerActions([
       ...reviewActions,
-      {
-        id: "plugins.settings",
-        title: "Plugins…",
-        category: "Plugins",
-        icon: "plugin",
-        keywords: ["extensions", "manage plugins"],
-        run: () => void executeAction("file.settings", SETTINGS_PAGE_ID),
-      },
+      settingsAction,
       {
         id: "plugins.installFromDisk",
         title: "Install Plugin from Disk…",

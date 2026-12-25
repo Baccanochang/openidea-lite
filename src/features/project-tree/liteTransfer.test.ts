@@ -96,3 +96,12 @@ it("stops on session replacement while choosing files", async () => {
   await transfer(["/repo"], "Files");
   expect(write).not.toHaveBeenCalled();
 });
+
+it("copies WebView files without a local path and rejects case conflicts before sending", async () => {
+  const write = vi.spyOn(commands, "fsCreateFileBytes").mockResolvedValue({ status: "ok", data: null });
+  const file = new File(["abc"], "a.txt");
+  await transfer(["/repo"], "Files", [file, new File(["x"], "A.txt")]);
+  expect(write).not.toHaveBeenCalled();
+  await transfer(["/repo"], "Files", [file]);
+  expect(write).toHaveBeenCalledWith("/repo/a.txt", "YWJj");
+});

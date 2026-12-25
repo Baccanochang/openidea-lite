@@ -3,7 +3,8 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Keyb
 import clsx from "clsx";
 import { useContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { lookup, t, useI18n } from "@/platform/i18n";
+import { commandSession, usePairedHost } from "@/platform/hostCommands";
+import { lookup, t, tx, useI18n } from "@/platform/i18n";
 import { commands, type MenuNode } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { keyboardDispatchSuspended, letterOf } from "@/platform/keymap";
@@ -142,7 +143,7 @@ function withoutHidden(nodes: MenuNode[], hidden: readonly string[]): MenuNode[]
 }
 
 async function loadMenus(): Promise<Submenu[]> {
-  const model: MenuNode[] = await commands.menuModel().catch(() => []);
+  const model: MenuNode[] = await commands.menuModel();
   return withoutHidden(model, hiddenMenuEntries(undefined, useOtherVcsRoots.getState().present)).filter(isSubmenu);
 }
 
@@ -176,9 +177,14 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
   const mnemonicsEnabled = useProject((s) => s.settings?.appearance?.menuMnemonics !== false);
   const mnemonics = supportsMnemonics && mnemonicsEnabled;
   const [altHeld, setAltHeld] = useState(false);
+  const paired = usePairedHost();
+  const owner = useProject(() => (import.meta.env.MODE === "lite" ? commandSession() : null));
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [menus, setMenus] = useState<Submenu[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState<number | "overflow" | null>(null);
+  const menuOpen = open !== null;
   const [focused, setFocused] = useState(0);
   const [bar, setBar] = useState<HTMLDivElement | null>(null);
   const slot = useRef<HTMLDivElement>(null);
@@ -209,23 +215,21 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
 
   useEffect(() => {
     let disposed = false;
-    void loadMenus().then((top) => {
-      if (!disposed) setMenus(top);
-    });
+    void loadMenus()
+      .then((top) => {
+        if (disposed) return;
+        setFailed(false);
+        setMenus(top);
+      })
+      .catch(() => {
+        if (disposed) return;
+        setMenus([]);
+        setFailed(import.meta.env.MODE === "lite");
+      });
     return () => {
       disposed = true;
     };
-  }, [merged, row, gitEnabled, otherVcs]);
-  useEffect(() => {
-    if (open === null) return;
-    let disposed = false;
-    void loadMenus().then((top) => {
-      if (!disposed && top.length) setMenus(top);
-    });
-    return () => {
-      disposed = true;
-    };
-  }, [merged, row, open]);
+  }, [merged, row, gitEnabled, otherVcs, paired, owner, retry, menuOpen]);
   useEffect(() => {
     onExpandedChange?.(!merged && expanded);
     return () => onExpandedChange?.(false);
@@ -286,7 +290,11 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     if (target?.isConnected) target.focus({ preventScroll: true });
   };
   const expand = async () => {
-    const top = await loadMenus();
+    const top = await loadMenus().catch(() => {
+      if (import.meta.env.MODE === "lite" && owner === commandSession()) setFailed(true);
+      return [];
+    });
+    if (import.meta.env.MODE === "lite" && owner !== commandSession()) return;
     if (!top.length) return;
     setMenus(top);
     setExpanded(true);
@@ -483,6 +491,12 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
       )}
     </div>
   );
+  if (failed)
+    return (
+      <button type="button" className={styles.menuTitle} onClick={() => setRetry((n) => n + 1)}>
+        {tx("Menu unavailable. Retry")}
+      </button>
+    );
   if (!merged) return row || expanded ? titles : button;
   return (
     <div ref={slot} data-toolbar-menu="" className={clsx(styles.mainMenuSlot, count === 1 && styles.menuMinimum)}>

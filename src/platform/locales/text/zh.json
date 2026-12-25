@@ -1,4 +1,10 @@
 {
+  "Save on this computer": "保存到本机",
+  "Manage plugins on the remote OpenIDEA desktop.": "请在远端 OpenIDEA 完整版中管理插件。",
+  "This connection does not provide a plugin list.": "当前连接未提供插件列表。",
+  "Remote host": "远端主机",
+  "Menu unavailable. Retry": "菜单不可用，点击重试",
+  "Local saving is unavailable.": "本机保存不可用。",
   "1 comment": "1 条评论",
   "Discard all {count} queued comments?": "丢弃全部 {count} 条待发送评论？",
   "Discard Comments": "丢弃评论",

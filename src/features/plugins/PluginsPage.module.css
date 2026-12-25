@@ -868,3 +868,10 @@
   color: var(--fg-muted);
   font-size: var(--fs-small);
 }
+
+.remote {
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}

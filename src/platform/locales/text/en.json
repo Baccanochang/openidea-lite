@@ -1,4 +1,10 @@
 {
+  "Save on this computer": "Save on this computer",
+  "Manage plugins on the remote OpenIDEA desktop.": "Manage plugins on the remote OpenIDEA desktop.",
+  "This connection does not provide a plugin list.": "This connection does not provide a plugin list.",
+  "Remote host": "Remote host",
+  "Menu unavailable. Retry": "Menu unavailable. Retry",
+  "Local saving is unavailable.": "Local saving is unavailable.",
   "1 comment": "1 comment",
   "Discard all {count} queued comments?": "Discard all {count} queued comments?",
   "Discard Comments": "Discard Comments",

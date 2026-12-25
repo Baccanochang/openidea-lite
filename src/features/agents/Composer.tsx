@@ -1,3 +1,4 @@
+import { commandSession } from "@/platform/hostCommands";
 /**
  * The message box of the New Task page and of sessions: `@` file and folder references
  * (project index search) shown as chips, `/` agent commands, `>` quotes as blocks, ↑ / ↓
@@ -1290,6 +1291,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const readImageFiles = (picked: Iterable<File>, insert = rememberImageCaret()) => {
+    const owner = commandSession();
     const files = [...picked].filter((file) => file.type.startsWith("image/") || IMAGE_EXTENSIONS.test(file.name));
     if (!files.length) return insert([]);
     return Promise.all(
@@ -1303,12 +1305,17 @@ export function Composer(props: ComposerProps) {
         return image;
       }),
     ).then(
-      (images) => insert(images.filter((image) => image !== null)),
-      () => insert([]),
+      (images) => {
+        if (owner === commandSession()) return insert(images.filter((image) => image !== null));
+      },
+      () => {
+        if (owner === commandSession()) return insert([]);
+      },
     );
   };
 
   const uploadFiles = (picked: Iterable<File>) => {
+    const owner = commandSession();
     const all = [...picked];
     if (!all.length) return;
     const images = all.filter((file) => file.type.startsWith("image/") || IMAGE_EXTENSIONS.test(file.name));
@@ -1332,9 +1339,14 @@ export function Composer(props: ComposerProps) {
         const raw = typeof reader.result === "string" ? reader.result : "";
         const comma = raw.indexOf(",");
         const dataBase64 = comma >= 0 ? raw.slice(comma + 1) : "";
-        if (!dataBase64) return;
+        if (!dataBase64 || owner !== commandSession()) return;
+        if (import.meta.env.MODE === "lite" && !owner?.commands.includes("agent_stage_attachment")) {
+          notifications().notify({ level: "error", title: tx("Cannot attach file"), body: name });
+          return;
+        }
         void call(commands.agentStageAttachment(taskId, name, dataBase64)).then(
           (staged) => {
+            if (owner !== commandSession()) return;
             const current = composerDraft(id);
             if (current.files.some((f) => f.path === staged.path)) return;
             updateComposer(id, {

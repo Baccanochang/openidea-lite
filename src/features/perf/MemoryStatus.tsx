@@ -6,6 +6,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { BarButton, Button, Icon, IconButton, Popup, T, tooltipAttrs } from "@/ui";
+import { commandSession, usePairedHost } from "@/platform/hostCommands";
+import { useProject } from "@/platform/project";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type AppMetrics, type HostMetrics } from "@/platform/ipc";
 import { formatBytes, formatCount, formatMs, formatPercent, formatSize, formatUptime } from "./format";
@@ -85,7 +87,53 @@ function Sparkline({ values, level = "normal" }: { values: ReadonlyArray<number 
   );
 }
 
+function LiteResources() {
+  const host = usePairedHost();
+  const owner = useProject(() => commandSession());
+  const enabled = !!host && owner?.commands.includes("host_metrics");
+  const [sample, setSample] = useState<{ owner: typeof owner; data: HostMetrics }>();
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    let pending = false;
+    const current = () => active && commandSession() === owner;
+    const stop = startPolling(
+      () => {
+        if (pending || !current()) return;
+        pending = true;
+        void call(commands.hostMetrics(false))
+          .then((data) => {
+            if (current()) setSample({ owner, data });
+          })
+          .catch(() => {
+            if (current()) setSample(undefined);
+          })
+          .finally(() => {
+            pending = false;
+          });
+      },
+      { intervalMs: METRICS_INTERVAL_MS },
+    );
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [host, owner, enabled]);
+  if (!enabled || !sample || sample.owner !== owner) return null;
+  const data = sample.data;
+  return (
+    <span className={styles.indicatorText} title={host?.desktop || tx("Remote host")}>
+      {tx("Remote host")} · {tx("CPU")} {formatPercent(data.cpuPercent)} · {tx("Memory")}{" "}
+      {formatBytes(data.memoryUsedBytes)} / {formatBytes(data.memoryTotalBytes)}
+    </span>
+  );
+}
+
 export function MemoryStatus() {
+  return import.meta.env.MODE === "lite" ? <LiteResources /> : <LocalResources />;
+}
+
+function LocalResources() {
   const metrics = usePerf((s) => s.metrics);
   const host = usePerf((s) => s.host);
   const history = usePerf((s) => s.history);

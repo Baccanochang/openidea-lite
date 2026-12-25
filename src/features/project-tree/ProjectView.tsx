@@ -171,10 +171,19 @@ import { UnityNotice } from "./UnityNotice";
 import styles from "./ProjectView.module.css";
 import { webResourceRoots } from "@/platform/projectFacets";
 
+function copyFiles(files: FileList, target: string | null) {
+  if (!target || isReadOnlyPath(target) || !files.length) return;
+  void executeAction("project.uploadFiles", { target, files: Array.from(files) });
+}
+
 function onClipboard(e: ReactClipboardEvent<HTMLDivElement>, action: string) {
   // Inline editors (rename, new file) keep native clipboard behaviour.
   if ((e.target as HTMLElement).closest("input, textarea")) return;
   e.preventDefault();
+  if (import.meta.env.MODE === "lite" && action === "project.paste" && e.clipboardData.files.length) {
+    copyFiles(e.clipboardData.files, targetFolder());
+    return;
+  }
   void executeAction(action);
 }
 
@@ -1479,9 +1488,9 @@ export function ProjectView() {
     window.addEventListener("keydown", key, true);
   }, []);
 
-  // Files dropped from the OS (Tauri drag-drop events carry real paths).
+  // Native paths are local to the client. Lite only consumes browser-authorized files.
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || import.meta.env.MODE === "lite") return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
     // Set on `enter`: the drag can attach (local project, folders only) once the kinds are known.
@@ -1665,6 +1674,18 @@ export function ProjectView() {
       onCopy={(e) => onClipboard(e, "project.copy")}
       onCut={(e) => onClipboard(e, "project.cut")}
       onPaste={(e) => onClipboard(e, "project.paste")}
+      onDragOver={(e) => {
+        if (import.meta.env.MODE === "lite" && e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        }
+      }}
+      onDrop={(e) => {
+        if (import.meta.env.MODE !== "lite" || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        const folder = folderAt(containerRef.current, e.clientX, e.clientY);
+        copyFiles(e.dataTransfer.files, folder?.path ?? null);
+      }}
     >
       {mode === "unity" && unity && unityLocation && (
         <UnityNotice key={unityLocation} location={unityLocation} unity={unity} onDone={focusTree} />

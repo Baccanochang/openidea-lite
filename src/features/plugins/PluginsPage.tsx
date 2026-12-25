@@ -78,6 +78,8 @@ import { importIntellijTheme, showInstalledIntellijThemes } from "./intellijImpo
 import { promptInput } from "@/workbench/inputDialogs";
 import { useSettingsHeaderSlot, useSettingsPageFocus } from "@/workbench/contributions";
 import { createPortal } from "react-dom";
+import { commandSession, usePairedHost } from "@/platform/hostCommands";
+import { call, commands } from "@/platform/ipc";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
 import { confirmProgram } from "./permissionPrompt";
@@ -1602,7 +1604,81 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
  * Marketplace / Installed tabs in the page header; each lists its plugins in foldable groups.
  * `initialTab` picks the one shown first (the marketplace by default).
  */
-export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
+function RemotePlugins() {
+  const host = usePairedHost();
+  const project = useProject((s) => s.project);
+  const owner = commandSession();
+  const available = host && owner?.commands.includes("plugin_list");
+  const [revision, refresh] = useState(0);
+  const [result, setResult] = useState<{
+    owner: typeof owner;
+    project: typeof project;
+    plugins?: PluginInfo[];
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    const current = () => active && owner === commandSession() && project === useProject.getState().project;
+    void call(commands.pluginList())
+      .then(({ plugins }) => {
+        if (current()) setResult({ owner, project, plugins });
+      })
+      .catch((error: unknown) => {
+        if (current()) setResult({ owner, project, error: error instanceof Error ? error.message : String(error) });
+      });
+    return () => {
+      active = false;
+    };
+  }, [owner, project, available, revision]);
+  const data = result?.owner === owner && result?.project === project ? result : undefined;
+  return (
+    <div className={styles.remote}>
+      <strong>{host?.desktop || tx("Remote host")}</strong>
+      <p>{tx("Manage plugins on the remote OpenIDEA desktop.")}</p>
+      {!available ? (
+        <p role="status">{tx("This connection does not provide a plugin list.")}</p>
+      ) : (
+        <>
+          <Button
+            onClick={() => {
+              setResult(undefined);
+              refresh((n) => n + 1);
+            }}
+          >
+            {tx("Refresh")}
+          </Button>
+          {!data ? (
+            <Spinner />
+          ) : data.error != null ? (
+            <p role="alert">{data.error}</p>
+          ) : !data.plugins?.length ? (
+            <p>{tx("No plugins installed.")}</p>
+          ) : (
+            <ul className={styles.items}>
+              {data.plugins.map((p) => (
+                <li key={p.id}>
+                  <strong>
+                    {p.name} {p.version}
+                  </strong>{" "}
+                  · {p.enabled ? tx("Enabled") : tx("Disabled")} ·{" "}
+                  {p.projectOverride != null || p.source === "dev" ? tx("Project") : tx("Global")} ·{" "}
+                  {p.source === "installed" ? tx("Installed") : p.source === "linked" ? tx("linked") : tx("dev")}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+export function PluginsPage(props: { initialTab?: Tab } = {}) {
+  return import.meta.env.MODE === "lite" ? <RemotePlugins /> : <DesktopPlugins {...props} />;
+}
+
+function DesktopPlugins({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
   const tx = useTx();
   const { plugins, loaded, loading, error, installing, catalog, catalogError, market, marketUrl, marketError } =
     usePlugins();
